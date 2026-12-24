@@ -1,0 +1,27 @@
+{
+  "run": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/51677061388",
+  "workflow_commit": "8ff0b34458b48a5a94fdb68b33ef860eae90b9ea",
+  "adapter_commit": "d1d0ab6f2097f58c1506f560b2c676a4060a1511",
+  "files": {
+    "cme-part-0.zip": {
+      "artifact_id": 17804664707,
+      "size_bytes": 372773,
+      "digest": "sha256:5350cd9a1b6792e33ea6eb255ab8fc647cabc1ded365a02f21b532b406442bca"
+    },
+    "cme-part-1.zip": {
+      "artifact_id": 17805444231,
+      "size_bytes": 372991,
+      "digest": "sha256:3c512277cf3f177cfd864e6b3b1851aed00e3bd79938f9336730ba3a7772bf8e"
+    },
+    "cme-part-2.zip": {
+      "artifact_id": 17806520143,
+      "size_bytes": 365034,
+      "digest": "sha256:afcff211df359dd3ed2059fd35097a6f63c399694309839862d7d9d257b9fab8"
+    },
+    "cme-part-3.zip": {
+      "artifact_id": 17806460624,
+      "size_bytes": 365057,
+      "digest": "sha256:efe745907f79317a0e57d8694a79d9b7f055f08d417e7469ca6fb6135aacb6c1"
+    }
+  }
+}
