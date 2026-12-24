@@ -1,0 +1,5 @@
+Upstream CSV lists and contents identical for all 190 tasks.
+Unmodified upstream JSONL parser with oracle answers: 185 perfect. Other scores: [(126, 0.0), (127, 0.0), (128, 0.0), (129, 0.0), (130, 0.0)]
+oracle max delta 0.0 mismatch count 0 []
+offset max delta 2.7755575615628914e-17 mismatch count 0 []
+reverse max delta 2.7755575615628914e-17 mismatch count 0 []

@@ -1,0 +1,49 @@
+Harbor 0.31.0   |   CME-SpectrumBench   |   bp-001519
+Backend: local_env:LocalReference (local path mapping, no Docker)
+harbor run -p datasets/cme-spectrumbench -a oracle -e local_env:LocalReference -n 6
+  190/190 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:09 0:00:00
+
+cme-spectrumbench • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│    190 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │   190 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 11s
+Results written to runs/oracle/result.json
+Inspect results by running `harbor view runs`
+Share results by running `harbor upload runs/oracle`
+
+harbor run -p datasets/cme-spectrumbench -a nop -e local_env:LocalReference -n 6
+  190/190 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+cme-spectrumbench • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│    190 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │   190 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 9s
+Results written to runs/nop/result.json
+Inspect results by running `harbor view runs`
+Share results by running `harbor upload runs/nop`
+
+CME-SpectrumBench  |  190 questions  |  agent / verifier checks
+oracle   190/190 at reward 1.0     mean 1.000    errors 0
+nop      190/190 at reward 0.0     mean 0.000    errors 0
