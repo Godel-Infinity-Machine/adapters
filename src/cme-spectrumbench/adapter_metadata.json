@@ -1,0 +1,36 @@
+[
+  {
+    "adapter_name": "cme-spectrumbench",
+    "adapter_builders": [
+      "Godel-Infinity-Machine (360038622+Godel-Infinity-Machine@users.noreply.github.com)"
+    ],
+    "original_benchmark": [
+      {
+        "split": "full",
+        "size": 190,
+        "harness": "agent",
+        "supported_agents": [
+          "upstream-code-interpreter@93bfc26"
+        ],
+        "adaptable": true,
+        "notes": "Python tool use, tabular data, default resolution and example settings. One task per question."
+      }
+    ],
+    "harbor_adapter": [
+      {
+        "split": "full",
+        "adapted_benchmark_size": 190,
+        "parity_benchmark_size": 19,
+        "parity_sampling_rate": 0.1,
+        "registry_benchmark_size": 0,
+        "added_agents": [
+          "None"
+        ],
+        "parity_matching_agents": [],
+        "parity_unmatching_agents": [],
+        "parity_costs": "$1.34",
+        "notes": "Proposed 19-task split. Estimated peak API cost for 114 trials plus 10 smoke trials, excluding infrastructure. Parity not run."
+      }
+    ]
+  }
+]

@@ -1,0 +1,28 @@
+schema_version = "1.0"
+
+[task]
+name = "cme-spectrumbench/{task_id}"
+authors = [
+    {{ name = "Jin Gene Wong", email = "jgw33@stanford.edu" }},
+    {{ name = "Anjney Midha", email = "anjney@stanford.edu" }},
+    {{ name = "Joseph Mathew Tennyson", email = "josephtennyson@berkeley.edu" }},
+    {{ name = "Wei-Lin Chiang", email = "weichiang@berkeley.edu" }},
+    {{ name = "Ion Stoica", email = "istoica@berkeley.edu" }},
+    {{ name = "Zhi-Xun Shen", email = "zxshen@stanford.edu" }},
+]
+keywords = ["physics", "data-analysis", "spectroscopy", "python"]
+
+[metadata]
+category = "scientific-computing"
+question = {number}
+group = "{group}"
+dataset_revision = "{revision}"
+
+[verifier]
+timeout_sec = 60.0
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+build_timeout_sec = 600.0
