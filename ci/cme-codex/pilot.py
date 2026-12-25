@@ -69,6 +69,42 @@ def numeric(v):
     n = data.shape(Q)
     return finite_number(v) if n == 1 else (type(v) is list and len(v) == n and all(finite_number(x) for x in v))
 
+EXTRACT = r'''
+try:
+    with os.fdopen(os.open(sys.argv[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError()
+        raw=f.read(262145)
+    if len(raw)>262144: raise ValueError()
+    value=extract_value(raw.decode(),LENGTH)['answer']
+    def good(x): return type(x) in (int,float) and math.isfinite(x)
+    if LENGTH:
+        if not isinstance(value,list) or len(value)!=LENGTH or not all(map(good,value)): raise ValueError()
+    elif not good(value): raise ValueError()
+except Exception:
+    value=None
+out='/workspace/answer.json'
+try: os.unlink(out)
+except FileNotFoundError: pass
+with os.fdopen(os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'w') as f:
+    json.dump(value,f,allow_nan=False)
+'''
+LAUNCHER = r'''#!/usr/bin/env python3
+import os,subprocess,sys,tempfile
+args=sys.argv[1:]
+cli=os.path.abspath(sys.argv[0])+'-real'
+if args==['--version']:
+    sys.exit(subprocess.run([cli,*args],stderr=subprocess.DEVNULL).returncode)
+if not args or args[0]!='exec':
+    os.execv(cli,[cli,*args])
+# One synchronous shell tool instead of requiring an additional stdin session tool.
+for i in range(len(args)-1):
+    if args[i:i+2]==['--enable','unified_exec']: args[i]='--disable'
+with tempfile.TemporaryDirectory() as d:
+    path=d+'/last.txt'
+    result=subprocess.run([cli,'exec','--output-last-message',path,*args[1:]])
+    if result.returncode: sys.exit(result.returncode)
+    subprocess.run(['/usr/local/bin/python','-I','/opt/cme/extract.py',path],check=True)
+'''
 def prepare():
     # Only one selected task is rendered. Fetch pinned inputs and evaluator dependencies.
     with ThreadPoolExecutor(6) as pool:
@@ -77,11 +113,20 @@ def prepare():
     from cme_spectrumbench.adapter import CMESpectrumBenchAdapter
     CMESpectrumBenchAdapter(TASK.parent, task_ids=[Q], source_dir=data.SRC, overwrite=True).run()
     data.require(data.prompt(Q,"original") == data.prompt(Q,"harbor"), "Prompt mismatch")
-    # Both agents receive the upstream question and exactly the same submission interface.
+    # Original uses the pinned title, file paths, exemplars and numeric-only reply.
+    # No duplicate file-submission instruction. The host/CLI bridge handles persistence.
     original = data.prompt(Q,"original")
-    footer = (TASK / "instruction.md").read_text().split("## Harbor submission", 1)[1]
-    instruction = original + "\n\n## Harbor submission" + footer
-    (TASK / "instruction.md").write_text(instruction)
+    (TASK / "instruction.md").write_text(original)
+    data.require(all(data.hashed(TASK/"environment/data"/pathlib.Path(f).name)==data.M["files"][f]
+                     for f in data.M["questions"][Q]["csv"]), "CSV mismatch")
+    import ast
+    asts=ast.parse(data.check_code("server/query.py"))
+    definitions=[ast.unparse(f) for f in asts.body if isinstance(f,ast.FunctionDef) and f.name in
+                 {"parse_answer_reasoning_tags","extract_value"}]
+    data.require(len(definitions)==2,"Missing upstream extractor")
+    (TASK/"environment"/"extract.py").write_text("import json,re,math,sys,os,stat\n"+"\n".join(definitions)
+          +"\nLENGTH="+str(data.shape(Q) if data.shape(Q)>1 else 0)+"\n"+EXTRACT)
+    (TASK/"environment"/"launcher").write_text(LAUNCHER)
     CONFIG.write_text(TOML)
     env = TASK / "environment"
     layer = (
@@ -89,12 +134,11 @@ def prepare():
         "nodejs npm ca-certificates git ripgrep bash && rm -rf /var/lib/apt/lists/*\n"
         f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
     )
-    # Keep the official binary unchanged. Silence stderr for --version only, so
-    # Harbor does not mistake a Codex cleanup warning for the version field.
-    layer += "\nRUN set -eu; bin=$(command -v codex); mv \"$bin\" \"$bin-real\"; " + \
-        "printf '%s\\n' '#!/bin/sh' 'if [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then' " + \
-        "'  exec \"$(dirname \"$0\")/codex-real\" \"$@\" 2>/dev/null' 'fi' " + \
-        "'exec \"$(dirname \"$0\")/codex-real\" \"$@\"' > \"$bin\"; chmod 0755 \"$bin\"\n"
+    layer += """
+COPY launcher /opt/cme/launcher
+COPY extract.py /opt/cme/extract.py
+RUN set -eu; bin=$(command -v codex); mv "$bin" "$bin-real"; cp /opt/cme/launcher "$bin"; chmod 755 "$bin"
+"""
     dockerfile = env / "Dockerfile"
     dockerfile.write_text(dockerfile.read_text() + layer)
     (env / "docker-compose.yaml").write_text(
@@ -132,6 +176,12 @@ PY
     version = capture(["docker","run","--rm","--network","none",IMAGE,"codex","--version"])
     data.require(version == "codex-cli "+VERSION, "Codex version mismatch")
     print("OFFLINE pinned version",version,flush=True)
+    command(["docker","run","--rm","--network","none",IMAGE,"codex","exec","--disable","unified_exec","--help"],"cli-syntax")
+    # Exercise the exact upstream parser and JSON bridge on synthetic non-secret input.
+    synthetic=-1.25 if data.shape(Q)==1 else [-1.25]*data.shape(Q)
+    response=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
+            "printf '%s' \"$1\" >/tmp/sample; python -I /opt/cme/extract.py /tmp/sample && cat /workspace/answer.json","sh",json.dumps(synthetic)])
+    data.require(json.loads(response)==synthetic,"Synthetic extraction mismatch")
     # Verify the image has neither source solutions nor a host socket.
     command(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
              "test ! -e /tests && test ! -e /solution && test ! -e /var/run/docker.sock"], "image-check")
@@ -141,7 +191,7 @@ PY
               task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
-              shared_submission="same upstream question and Harbor JSON submission on both sides"))
+              shared_submission="original CSV question and upstream final-message extractor on both sides"))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**kw): return None
@@ -186,6 +236,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         digest=hashlib.sha256(raw).hexdigest()
         with srv.lock:
             if srv.active is None or srv.failed or len(srv.rows)>=LIMIT or digest in srv.seen:
+                print("GATE",srv.active,"cap" if len(srv.rows)>=LIMIT else "duplicate" if digest in srv.seen else "inactive_or_failed",flush=True)
                 self.send_error(429);return
             row={"request":len(srv.rows)+1,"status":None,"completed":False,"usage":None,
                  "function_calls":0}
@@ -210,6 +261,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         kind=e.get("type")
                         if kind=="response.output_item.done" and e.get("item",{}).get("type") in ("function_call","custom_tool_call"):
                             row["function_calls"]+=1
+                            name=e["item"].get("name","")
+                            row["tool"]=name if name in ("exec_command","shell","shell_command","write_stdin","apply_patch","update_plan","view_image","list_dir","read_file","code_mode") else "other"
+                            try: row["args_valid"]=isinstance(json.loads(e["item"]["arguments"]),dict)
+                            except Exception: row["args_valid"]=False
                         if kind=="response.completed":
                             resp=e.get("response",{})
                             row["completed"]=resp.get("status")=="completed" and str(resp.get("model","")).lower()==MODEL
@@ -250,7 +305,9 @@ def parse_events(path):
                 if "python" in str(item.get("command","")).lower(): python_cmds+=1
                 if item.get("exit_code")==0: successful_cmds+=1
             if kind=="agent_message": final=item.get("text")
-    return dict(turn_completed=any(e.get("type")=="turn.completed" for e in events),
+    errors=[json.dumps(e).lower() for e in events if e.get("type") in ("error","turn.failed")]
+    tags=["429","403","400","502","stream","connection","request","context","limit","timeout","tool","rejected","repeated","invalid","malformed","function","argument","duplicate","unsupported","schema","session","missing","failed to parse","unexpected status","disconnected","blocked","loop","permission","not found","retry","exceeded","transport","response","incomplete","too many","payload","safety","rate","turns","server","error decoding","websocket","model","input","output"]
+    return dict(error_tags=sorted({t for t in tags if any(t in x for x in errors)}),turn_completed=any(e.get("type")=="turn.completed" for e in events),
                 error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
                 completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
                 successful_commands=successful_cmds),final
@@ -345,11 +402,13 @@ def live(harbor_only=False):
                 code,obs,answer,final,reward=run(env)
                 answer=answer if numeric(answer) else None
                 scores=data.evaluate(Q,answer)
-                native=data.extract(final,Q) if final else None
+                try:
+                    native=data.extract(final,Q) if final and obs.get("turn_completed") else None
+                except Exception: native=None
                 native_scores=data.evaluate(Q,native) if numeric(native) else None
                 row=dict(question=Q,side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
                          upstream_original=scores["original"],upstream_minus=scores["minus"],
-                         native_final_extraction_scores=native_scores,harbor_verifier=reward,
+                         native_final_extraction_scores=native_scores,final_agrees_with_file=(native==answer if answer is not None else None),harbor_verifier=reward,
                          verifier_matches_minus=(math.isclose(reward,scores["minus"],abs_tol=1e-9)
                                                   if reward is not None and scores["minus"] is not None else None))
             except Exception as e:
@@ -365,6 +424,7 @@ def live(harbor_only=False):
             reports.append(row)
             data.save(OUT/"summary.json",reports)
             print("RESULT",json.dumps(row,allow_nan=False),flush=True)
+            print("SUMMARY",json.dumps({k:v for k,v in row.items() if k!="requests"}),flush=True)
         # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
         ok=all(r.get("exit_code")==0 and r.get("submission_valid") and
                r.get("observations",{}).get("turn_completed") and
