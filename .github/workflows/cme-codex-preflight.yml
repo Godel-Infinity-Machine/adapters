@@ -8,7 +8,7 @@ permissions:
 jobs:
   preflight:
     if: >-
-      github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'CME Codex: one native Responses probe'
+      github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'CME Codex: one tech Responses probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -20,7 +20,7 @@ jobs:
           python3 - <<'PY'
           import json, os, sys, urllib.request, urllib.error
           model = "deepseek-v4.1-flash-1214"
-          url = "https://api.chatanywhere.org/v1/responses"
+          url = "https://api.chatanywhere.tech/v1/responses"
           key = os.environ.get("CHATANYWHERE_API_KEY")
           if not key:
               print("PROBE missing_secret")
