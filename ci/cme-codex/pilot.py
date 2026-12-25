@@ -35,7 +35,7 @@ LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
-developer_instructions = "Use Python locally on the supplied CSVs. This is a text-only interpreter, with no image input. Keep command outputs compact. You have at most 30 model requests and 900 seconds. Return the requested numeric result directly in the final message, with no additional prose."
+developer_instructions = "This is a closed-book, text-only Python interpreter task. Use local Python on the supplied CSV files. Batch your calculations into a few scripts and keep command output short. Plan for at most 8 shell calls in total, including data inspection and verification. Once you have a result, stop exploring. Check the requested number of entries with Python and return the result directly in your final message. For arrays use one complete bracketed comma-separated list of plain decimal numbers. For a scalar use a single decimal number. No commentary or files to submit. Hard limit 30 model requests including the final message, 900 seconds."
 [features]
 view_image = false
 [model_providers.cme]
@@ -188,6 +188,7 @@ PY
     OUT.mkdir(exist_ok=True)
     data.save(OUT/"protocol.json",dict(question=Q,model=MODEL,codex=VERSION,harbor="0.31.0",
               provider=URL,request_max_retries=0,stream_max_retries=0,request_cap_per_side=LIMIT,
+              reminders_at=[10,18,25,29,30],final_request_tools=False,tool_plan_target=8,
               task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
@@ -249,6 +250,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print("GATE",srv.active,"removed_visual_descriptor",flush=True)
         if not srv.rows:
             print("TOOLS",srv.active,[t["name"] for t in payload.get("tools",[]) if t.get("name") in ("exec_command","write_stdin","shell_command","shell","view_image")],flush=True)
+        # Deduplicate the actual CLI input before adding a budget notice.
         digest=hashlib.sha256(raw).hexdigest()
         with srv.lock:
             if srv.active is None or srv.failed or len(srv.rows)>=LIMIT or digest in srv.seen:
@@ -258,6 +260,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "function_calls":0}
             srv.rows.append(row)
             srv.seen.add(digest)
+        # A provider-side reminder, never a tool response or a change to the user question.
+        # This reserves the last request for an answer, with no extra model call.
+        idx=row["request"]
+        if idx in (10,18,25,29,LIMIT):
+            notice=f"Budget notice. Request {idx} of {LIMIT}. "
+            if idx==LIMIT:
+                payload["tools"]=[]
+                payload.pop("tool_choice",None)
+                payload.pop("parallel_tool_calls",None)
+                notice+="No tool calls remain. Give your final numeric answer now in the format requested by the user."
+            elif idx==29:
+                notice+="At most one last Python command is possible before the final answer. Check length if needed and finish."
+            else:
+                notice+="Conclude the calculation now. Check your answer format and length, then return the requested numeric answer without commentary."
+            payload["input"].append({"role":"developer","content":[{"type":"input_text","text":notice}]})
+            row["budget_notice"]=True
+            raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()
         request=urllib.request.Request(URL,data=raw,method="POST",headers={
             "Authorization":"Bearer "+srv.key,"Content-Type":"application/json",
             "Accept":"text/event-stream"})
@@ -422,6 +441,9 @@ def live(harbor_only=False):
                     native=data.extract(final,Q) if final and obs.get("turn_completed") else None
                 except Exception: native=None
                 native_scores=data.evaluate(Q,native) if numeric(native) else None
+                obs["final_present"]=bool(final and obs.get("turn_completed"))
+                obs["parsed_count"]=len(native) if isinstance(native,list) else int(finite_number(native))
+                obs["expected_count"]=data.shape(Q)
                 row=dict(question=Q,side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
                          upstream_original=scores["original"],upstream_minus=scores["minus"],
                          native_final_extraction_scores=native_scores,final_agrees_with_file=(native==answer if answer is not None else None),harbor_verifier=reward,
@@ -442,7 +464,7 @@ def live(harbor_only=False):
             print("RESULT",json.dumps(row,allow_nan=False),flush=True)
             print("SUMMARY",json.dumps({k:v for k,v in row.items() if k!="requests"}),flush=True)
         # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
-        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and
+        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("final_agrees_with_file") and
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
