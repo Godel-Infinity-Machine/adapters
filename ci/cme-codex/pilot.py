@@ -143,7 +143,7 @@ with os.fdopen(os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
 '''
 LAUNCHER = r'''#!/usr/bin/env python3
 """Run the one agent-authored program inside its isolated agent container."""
-import os,signal,stat,subprocess,sys,tempfile,time
+import os,re,signal,stat,subprocess,sys,tempfile,time
 args=sys.argv[1:]
 cli=os.path.abspath(sys.argv[0])+'-real'
 if args==['--version']:
@@ -162,14 +162,22 @@ with tempfile.TemporaryDirectory() as d:
         if not stat.S_ISREG(os.lstat(script).st_mode):raise ValueError()
         with open(script,"rb") as f:
             untouched=b'raise NotImplementedError("Implement solve() here")' in f.read(262144)
-        with open(path,'xb') as out:
+        with open(path,'xb') as out, tempfile.TemporaryFile() as err:
+            # Use the same nonsecret scientific runtime as the interactive shell.
+            # Do not inherit any model credentials, CLI settings or runner secrets.
+            runtime={k:os.environ[k] for k in ("HOME","LANG","OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","MPLBACKEND","PYTHONNOUSERSITE") if k in os.environ}
+            runtime["PATH"]="/usr/local/bin:/usr/bin:/bin"
             proc=subprocess.Popen(['/usr/local/bin/python',script],cwd='/workspace',
-                env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':d,'MPLBACKEND':'Agg',
-                     'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','PYTHONNOUSERSITE':'1'},
-                stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.DEVNULL,start_new_session=True)
+                env=runtime,stdin=subprocess.DEVNULL,stdout=out,stderr=err,start_new_session=True)
             try:
                 rc=proc.wait(timeout=max(0.01,min(60,895-(time.monotonic()-start))))
                 status='ok' if rc==0 else 'not_implemented' if untouched else 'program_error'
+                if rc:
+                    err.seek(max(0,err.seek(0,2)-8192))
+                    data=err.read()
+                    names=re.findall(rb"(?m)^(AssertionError|TypeError|ValueError|AttributeError|ModuleNotFoundError|FileNotFoundError|IndexError|NameError|KeyError|UnboundLocalError|RuntimeError|NotImplementedError|IndentationError|SyntaxError|ZeroDivisionError|ImportError|OverflowError|PermissionError|OSError|MemoryError|FloatingPointError|numpy.linalg.LinAlgError):",data)
+                    category=names[-1].decode() if names else 'unclassified'
+                    print('CME_EXCEPTION '+category,file=sys.stderr,flush=True)
             except subprocess.TimeoutExpired:
                 status='program_timeout'
             finally:
@@ -220,6 +228,7 @@ def prepare():
         f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
     )
     layer += """
+ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MPLBACKEND=Agg PYTHONNOUSERSITE=1
 COPY solve.py /workspace/solve.py
 COPY interpreter.md /opt/cme/interpreter.md
 COPY launcher /opt/cme/launcher
@@ -275,6 +284,10 @@ PY
         "printf '%s' \"$1\" >/workspace/solve.py; /tmp/probe exec; cat /workspace/answer.json",
         "sh","print("+repr(synthetic)+")"])
     data.require(json.loads(probe)==synthetic,"Program bridge failed")
+    debug=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-eu","-c",
+        "cp /opt/cme/launcher /tmp/probe; chmod 755 /tmp/probe; ln -s /bin/true /tmp/probe-real; "
+        "printf '%s' 'raise ValueError(12345)' >/workspace/solve.py; /tmp/probe exec 2>&1; cat /workspace/answer.json"])
+    data.require("CME_EXCEPTION ValueError" in debug and "12345" not in debug and debug.endswith("null"),"Exception guard failed")
     # Verify the image has neither source solutions nor a host socket.
     command(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
              "test ! -e /tests && test ! -e /solution && test ! -e /var/run/docker.sock"], "image-check")
@@ -436,9 +449,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print("API",side,json.dumps(row),flush=True)
 
 def parse_events(path):
-    events=[]; program="not_run"; fmt="unknown"
+    events=[]; program="not_run"; fmt="unknown"; exc=None
     if path.is_file():
         for line in path.read_text(errors="replace").splitlines():
+            if re.fullmatch(r"CME_EXCEPTION (?:[a-zA-Z.]{1,36}Error|unclassified)",line):exc=line.split()[1]
             if line in ["CME_FORMAT "+x for x in ("absent","unparseable","empty","strict","json_differs","upstream_only","multiple_scalar_tokens")]:fmt=line.split()[1]
             if line in ["CME_PROGRAM "+x for x in ("ok","missing","not_implemented","program_error","program_timeout")]:program=line.split()[1]
             try: event=json.loads(line)
@@ -465,7 +479,7 @@ def parse_events(path):
     return dict(error_tags=sorted({t for t in tags if any(t in x for x in errors)}),turn_completed=any(e.get("type")=="turn.completed" for e in events),
                 error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
                 completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
-                successful_commands=successful_cmds,script_commands=references,program_status=program,output_format=fmt,module_errors=import_errors),final
+                successful_commands=successful_cmds,script_commands=references,program_status=program,program_exception=exc,output_format=fmt,module_errors=import_errors),final
 
 def original(env):
     name="cme-codex-original"
