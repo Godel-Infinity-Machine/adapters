@@ -16,7 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import data
 
-Q = "q001"
+Q = os.environ.get("CME_QUESTION", "q001")
+if Q not in data.SUBSET:
+    raise ValueError("Unsupported pinned question")
 MODEL = "deepseek-v4.1-flash-1214"
 VERSION = "0.177.4"
 URL = "https://api.chatanywhere.tech/v1/responses"
@@ -57,11 +59,18 @@ def command(args, name, timeout=600, env=None, stdin=None, check=True):
 def capture(args, timeout=40):
     return subprocess.check_output(args, timeout=timeout).decode().strip()
 
+def finite_number(v):
+    try:
+        return type(v) in (float, int) and math.isfinite(v)
+    except OverflowError:
+        return False
+
 def numeric(v):
-    return type(v) in (float, int) and math.isfinite(v)
+    n = data.shape(Q)
+    return finite_number(v) if n == 1 else (type(v) is list and len(v) == n and all(finite_number(x) for x in v))
 
 def prepare():
-    # Only the Q001 task is rendered. Fetch pinned inputs and evaluator dependencies.
+    # Only one selected task is rendered. Fetch pinned inputs and evaluator dependencies.
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(data.obtain, data.M["files"]))
     sys.path.insert(0, str(data.SRC / "adapter"))
@@ -80,6 +89,12 @@ def prepare():
         "nodejs npm ca-certificates git ripgrep bash && rm -rf /var/lib/apt/lists/*\n"
         f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
     )
+    # Keep the official binary unchanged. Silence stderr for --version only, so
+    # Harbor does not mistake a Codex cleanup warning for the version field.
+    layer += "\nRUN set -eu; bin=$(command -v codex); mv \"$bin\" \"$bin-real\"; " + \
+        "printf '%s\\n' '#!/bin/sh' 'if [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then' " + \
+        "'  exec \"$(dirname \"$0\")/codex-real\" \"$@\" 2>/dev/null' 'fi' " + \
+        "'exec \"$(dirname \"$0\")/codex-real\" \"$@\"' > \"$bin\"; chmod 0755 \"$bin\"\n"
     dockerfile = env / "Dockerfile"
     dockerfile.write_text(dockerfile.read_text() + layer)
     (env / "docker-compose.yaml").write_text(
@@ -87,28 +102,32 @@ def prepare():
         "    pids_limit: 256\nnetworks:\n  default:\n    external: true\n"
         f"    name: {NET}\n"
     )
-    # Capture only the submitted scalar after the existing verifier runs; not a change to grading.
+    # Capture only the submitted numeric value after the unchanged verifier runs.
     test = TASK / "tests/test.sh"
     test.write_text(test.read_text() + '''
-python3 -I - "$(dirname "$0")" <<'PY'
+python3 -I - "$(dirname "$0")" EXPECTED_LENGTH <<'PY'
 import sys,json,math
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 from score import read_answer
 try:
     v=read_answer(Path("/workspace/answer.json"))
-    if type(v) not in (int,float) or not math.isfinite(v): v=None
+    n=int(sys.argv[2])
+    def finite(x): return type(x) in (int,float) and math.isfinite(x)
+    if not (finite(v) if n==1 else type(v) is list and len(v)==n and all(finite(x) for x in v)): v=None
 except Exception:
     v=None
 Path("/logs/verifier/submitted.json").write_text(json.dumps(v,allow_nan=False))
 PY
-''')
+'''.replace('EXPECTED_LENGTH',str(data.shape(Q))))
     # Offline scoring call validates the frozen evaluator before any paid request.
     v = json.loads((TASK / "solution/answer.json").read_text())
-    data.require(numeric(v), "Q001 expected scalar")
+    data.require(numeric(v), "Oracle answer shape mismatch")
     scores = data.evaluate(Q, v)
-    data.require(all(math.isclose(x, 1.0, abs_tol=1e-9) for x in scores.values()), "Oracle mismatch")
-    print("OFFLINE scoring check passed; Q001 rendered only", flush=True)
+    data.require(scores["minus"] is not None and math.isclose(scores["minus"],1.0,abs_tol=1e-9), "Corrected upstream Oracle mismatch")
+    verifier=float(capture([sys.executable,"-I",str(TASK/"tests/score.py"),str(TASK/"solution/answer.json")]))
+    data.require(math.isclose(verifier,scores["minus"],abs_tol=1e-9),"Harbor Oracle mismatch")
+    print("OFFLINE scoring check passed",Q,"shape",data.shape(Q),"raw",scores["original"],"minus",scores["minus"],"harbor",verifier,flush=True)
     command(["docker","build","--quiet","-t",IMAGE,str(env)],"build",timeout=900)
     version = capture(["docker","run","--rm","--network","none",IMAGE,"codex","--version"])
     data.require(version == "codex-cli "+VERSION, "Codex version mismatch")
@@ -119,7 +138,7 @@ PY
     OUT.mkdir(exist_ok=True)
     data.save(OUT/"protocol.json",dict(question=Q,model=MODEL,codex=VERSION,harbor="0.31.0",
               provider=URL,request_max_retries=0,stream_max_retries=0,request_cap_per_side=LIMIT,
-              prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
+              task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
               shared_submission="same upstream question and Harbor JSON submission on both sides"))
@@ -252,19 +271,21 @@ def original(env):
                       "--model",MODEL,"--json","--enable","unified_exec","--","-"],
                      "original-events",timeout=900,env=env,stdin=(TASK/"instruction.md").read_bytes(),check=False)
         obs,final=parse_events(BASE/"original-events.private.log")
-        # Bounded non-following scalar read. Never print the answer.
-        extractor='''import os,stat,json,math
+        # Bounded non-following numeric read. Never print the answer.
+        extractor='''import os,stat,json,math,sys
 try:
  f=os.fdopen(os.open("/workspace/answer.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb")
  if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError()
  b=f.read(65537)
  if len(b)>65536: raise ValueError()
  v=json.loads(b)
- if type(v) not in (int,float) or not math.isfinite(v): v=None
+ n=int(sys.argv[1])
+ def finite(x): return type(x) in (int,float) and math.isfinite(x)
+ if not (finite(v) if n==1 else type(v) is list and len(v)==n and all(finite(x) for x in v)): v=None
 except Exception: v=None
 print(json.dumps(v))
 '''
-        raw=capture(["docker","exec",name,"python","-I","-c",extractor])
+        raw=capture(["docker","exec",name,"python","-I","-c",extractor,str(data.shape(Q))])
         answer=json.loads(raw)
         return code,obs,answer,final,None
     finally:
@@ -288,6 +309,7 @@ def harbor(env):
     obs["harbor_trial_error"]=bool(trial.get("exception_info"))
     obs["harbor_agent"]=trial.get("agent_info",{}).get("name")
     obs["harbor_version"]=trial.get("agent_info",{}).get("version")
+    obs["harbor_version_matches"]=obs["harbor_version"]==VERSION
     obs["harbor_environment"]=trial.get("config",{}).get("environment",{}).get("type")
     p=parent/"verifier/submitted.json"
     answer=data.read(p) if p.is_file() else None
@@ -325,13 +347,13 @@ def live(harbor_only=False):
                 scores=data.evaluate(Q,answer)
                 native=data.extract(final,Q) if final else None
                 native_scores=data.evaluate(Q,native) if numeric(native) else None
-                row=dict(side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
+                row=dict(question=Q,side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
                          upstream_original=scores["original"],upstream_minus=scores["minus"],
                          native_final_extraction_scores=native_scores,harbor_verifier=reward,
                          verifier_matches_minus=(math.isclose(reward,scores["minus"],abs_tol=1e-9)
-                                                  if reward is not None else None))
+                                                  if reward is not None and scores["minus"] is not None else None))
             except Exception as e:
-                row=dict(side=side,error=type(e).__name__,upstream_original=None,upstream_minus=None,
+                row=dict(question=Q,side=side,error=type(e).__name__,upstream_original=None,upstream_minus=None,
                          harbor_verifier=None)
             with proxy.lock:
                 proxy.active=None
@@ -348,7 +370,7 @@ def live(harbor_only=False):
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
-        ok=ok and reports[-1].get("verifier_matches_minus") is True and not reports[-1].get("observations",{}).get("harbor_trial_error")
+        ok=ok and reports[-1].get("verifier_matches_minus") is True and not reports[-1].get("observations",{}).get("harbor_trial_error") and reports[-1].get("observations",{}).get("harbor_version_matches") is True
         print("COMPATIBILITY_PAIR", "PASS" if ok else "FAIL",flush=True)
         sys.exit(0 if ok else 1)
     finally:
