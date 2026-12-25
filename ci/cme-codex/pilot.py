@@ -36,7 +36,7 @@ LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
-developer_instructions = "This is a closed-book, text-only Python interpreter task. Use local Python on the supplied CSV files. Batch your calculations into a few scripts and keep command output short. Plan for at most 8 shell calls in total, including data inspection and verification. Once you have a result, stop exploring. Check the requested number of entries with Python and return the result directly in your final message. __FORMAT__ No commentary or files to submit. Hard limit 30 model requests including the final message, 900 seconds."
+developer_instructions = "This is a closed-book, text-only CSV code-interpreter evaluation. Use local Python. Batch the work into a few scripts, keeping outputs short. Plan for at most 8 shell calls. The evaluator reads ONLY the numeric output of the final Python submission. Before finishing, you must execute Python code containing: from cme_final import submit; submit(result). This prints and saves the numeric answer exactly as required by the question. __FORMAT__ Stop once submit succeeds. The printed result is your final answer and you need not retype it in chat. Hard limit 30 requests including final reply, 900 seconds."
 [features]
 view_image = false
 [model_providers.cme]
@@ -51,12 +51,38 @@ supports_websockets = false
 enabled = false
 '''
 def output_format(n):
-    if n==1:
-        return "For arrays use one complete bracketed comma-separated list of plain decimal numbers. For a scalar use a single decimal number."
-    return (f"The final message must be a single JSON list with exactly {n} finite numbers. "
-            f"Use Python to assert len(values) == {n}, then print(json.dumps([float(x) for x in values], allow_nan=False)) "
-            "and copy that complete list as your final message. Include the square brackets and commas. "
-            "No ellipses, nested arrays, labels, array() wrappers or code fences.")
+    return "Pass a single finite scalar." if n==1 else f"Pass a flat numeric list or NumPy array of exactly {n} finite numbers."
+
+SUBMIT = r'''
+"""Explicit terminal output for the CSV code-interpreter experiment."""
+import json
+import math
+import os
+import tempfile
+N=EXPECTED_LENGTH
+
+def submit(values):
+    """Print and record exactly one final numeric response. No grading or correction."""
+    if hasattr(values,"tolist"):
+        values=values.tolist()
+    if isinstance(values,tuple):
+        values=list(values)
+    def finite(x):
+        return type(x) in (float,int) and math.isfinite(x)
+    if N==1:
+        if not finite(values): raise ValueError("Submit one finite scalar")
+        # Use a plain decimal for compatibility with the upstream scalar parser.
+        import decimal
+        text=format(decimal.Decimal(str(values)),"f")
+    else:
+        if not (type(values) is list and len(values)==N and all(finite(x) for x in values)):
+            raise ValueError(f"Submit a flat list of {N} finite numbers")
+        text=json.dumps(values,allow_nan=False,separators=(",",":"))
+    with tempfile.NamedTemporaryFile(mode="w",dir="/workspace",delete=False) as dst:
+        dst.write(text+"\n")
+    os.replace(dst.name,"/workspace/cme-final.txt")
+    print(text,flush=True)
+'''
 
 def command(args, name, timeout=600, env=None, stdin=None, check=True):
     OUT.mkdir(exist_ok=True)
@@ -112,7 +138,8 @@ with tempfile.TemporaryDirectory() as d:
     path=d+'/last.txt'
     result=subprocess.run([cli,'exec','--output-last-message',path,*args[1:]])
     if result.returncode: sys.exit(result.returncode)
-    subprocess.run(['/usr/local/bin/python','-I','/opt/cme/extract.py',path],check=True)
+    # The only graded channel is the explicitly submitted numerical Python output.
+    subprocess.run(['/usr/local/bin/python','-I','/opt/cme/extract.py','/workspace/cme-final.txt'],check=True)
 '''
 def prepare():
     # Only one selected task is rendered. Fetch pinned inputs and evaluator dependencies.
@@ -123,7 +150,7 @@ def prepare():
     CMESpectrumBenchAdapter(TASK.parent, task_ids=[Q], source_dir=data.SRC, overwrite=True).run()
     data.require(data.prompt(Q,"original") == data.prompt(Q,"harbor"), "Prompt mismatch")
     # Original uses the pinned title, file paths, exemplars and numeric-only reply.
-    # No duplicate file-submission instruction. The host/CLI bridge handles persistence.
+    # The Python submit function records the numerical result directly. No scraping or fallback.
     original = data.prompt(Q,"original")
     (TASK / "instruction.md").write_text(original)
     data.require(all(data.hashed(TASK/"environment/data"/pathlib.Path(f).name)==data.M["files"][f]
@@ -137,6 +164,7 @@ def prepare():
           +"\nLENGTH="+str(data.shape(Q) if data.shape(Q)>1 else 0)+"\n"+EXTRACT)
     (TASK/"environment"/"launcher").write_text(LAUNCHER)
     # Shape only, as specified in the task. Do not disclose any reference values.
+    (TASK/"environment"/"cme_final.py").write_text(SUBMIT.replace("EXPECTED_LENGTH",str(data.shape(Q))))
     CONFIG.write_text(TOML.replace("__FORMAT__",output_format(data.shape(Q))))
     env = TASK / "environment"
     layer = (
@@ -145,6 +173,8 @@ def prepare():
         f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
     )
     layer += """
+COPY cme_final.py /opt/cme/cme_final.py
+RUN cp /opt/cme/cme_final.py "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/cme_final.py"
 COPY launcher /opt/cme/launcher
 COPY extract.py /opt/cme/extract.py
 RUN set -eu; bin=$(command -v codex); mv "$bin" "$bin-real"; cp /opt/cme/launcher "$bin"; chmod 755 "$bin"
@@ -192,17 +222,19 @@ PY
     response=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
             "printf '%s' \"$1\" >/tmp/sample; python -I /opt/cme/extract.py /tmp/sample && cat /workspace/answer.json","sh",json.dumps(synthetic)])
     data.require(json.loads(response)==synthetic,"Synthetic extraction mismatch")
+    command(["docker","run","--rm","--network","none",IMAGE,"python","-c",
+             "from cme_final import submit; import json; val="+repr(synthetic)+"; submit(val); assert json.load(open('/workspace/cme-final.txt'))==val"],"check-submit")
     # Verify the image has neither source solutions nor a host socket.
     command(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
              "test ! -e /tests && test ! -e /solution && test ! -e /var/run/docker.sock"], "image-check")
     OUT.mkdir(exist_ok=True)
     data.save(OUT/"protocol.json",dict(question=Q,model=MODEL,codex=VERSION,harbor="0.31.0",
               provider=URL,request_max_retries=0,stream_max_retries=0,request_cap_per_side=LIMIT,
-              reminders_at=[10,18,25,29,30],final_request_tools=False,tool_plan_target=8,
+              reminders_at=[6,10,18,25,29,30],final_request_tools=False,tool_plan_target=8,
               task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
-              shared_submission="original CSV question and upstream final-message extractor on both sides"))
+              shared_submission="Explicit numeric Python output via cme_final.submit, parsed by pinned extract_value. Chat-only score is diagnostic. No fallback."))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**kw): return None
@@ -270,7 +302,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "exact_user":any(srv.prompt.strip()==t.strip() for t in texts)}
             for name,v in [("tools",payload.get("tools")),("instructions",payload.get("instructions")),
                            ("model",payload.get("model")),("user",texts),("reasoning",payload.get("reasoning")),
-                           ("dev",[e for e in entries if e.get("role")=="developer"])]:
+                           ("dev",[e.get("content") for e in entries if e.get("role")=="developer"])]:
                 d=hashlib.sha256(json.dumps(v,sort_keys=True).encode()).hexdigest()
                 if srv.active=="original": srv.first[name]=d
                 else: sides["same_"+name]=(srv.first.get(name)==d)
@@ -288,19 +320,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # A provider-side reminder, never a tool response or a change to the user question.
         # This reserves the last request for an answer, with no extra model call.
         idx=row["request"]
-        if idx in (10,18,25,29,LIMIT):
+        if idx in (6,10,18,25,29,LIMIT):
             notice=f"Budget notice. Request {idx} of {LIMIT}. "
             if idx==LIMIT:
                 payload["tools"]=[]
                 payload.pop("tool_choice",None)
                 payload.pop("parallel_tool_calls",None)
-                notice+="No tool calls remain. Give your final numeric answer now in the format requested by the user."
-            elif idx==29:
-                notice+="At most one last Python command is possible before the final answer. Check length if needed and finish."
+                notice+="No commands remain. End the turn now."
             else:
-                notice+="Conclude the calculation now. Check your answer format and length, then return the requested numeric answer without commentary."
-            if srv.count>1:
-                notice+=f" Return exactly {srv.count} numbers as one complete flat JSON list. No omissions."
+                notice+="If you have a result, submit and finish. If not already submitted, use Python: from cme_final import submit; submit(result). "+output_format(srv.count)+" Do not retype the list. Only the explicit Python submission counts."
             payload["input"].append({"role":"developer","content":[{"type":"input_text","text":notice}]})
             row["budget_notice"]=True
             raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()
@@ -382,9 +410,9 @@ def original(env):
         command(["docker","run","--rm","-d","--name",name,"--network",NET,
                  "--security-opt","no-new-privileges:true","--pids-limit","256",
                  IMAGE,"sleep","infinity"],"original-start",env=env)
-        command(["docker","exec",name,"mkdir","-p","/tmp/cme-codex"],"original-home",env=env)
-        command(["docker","cp",str(CONFIG),name+":/tmp/cme-codex/config.toml"],"original-config",env=env)
-        code=command(["docker","exec","-i","-w","/workspace","-e","CODEX_HOME=/tmp/cme-codex",
+        command(["docker","exec",name,"mkdir","-p","/installed-agent/codex-home"],"original-home",env=env)
+        command(["docker","cp",str(CONFIG),name+":/installed-agent/codex-home/config.toml"],"original-config",env=env)
+        code=command(["docker","exec","-i","-w","/workspace","-e","CODEX_HOME=/installed-agent/codex-home",
                       "-e","OPENAI_API_KEY="+DUMMY,"-e","CODEX_API_KEY=",name,"codex","exec",
                       "--dangerously-bypass-approvals-and-sandbox","--skip-git-repo-check",
                       "--model",MODEL,"--json","--enable","unified_exec","--","-"],
@@ -468,6 +496,7 @@ def live(harbor_only=False):
                     native=data.extract(final,Q) if final and obs.get("turn_completed") else None
                 except Exception: native=None
                 native_scores=data.evaluate(Q,native) if numeric(native) else None
+                obs["submission_channel"]="python_numeric_stdout"
                 obs["final_present"]=bool(final and obs.get("turn_completed"))
                 obs["parsed_count"]=len(native) if isinstance(native,list) else int(finite_number(native))
                 obs["expected_count"]=data.shape(Q)
@@ -497,7 +526,7 @@ def live(harbor_only=False):
             print("RESULT",json.dumps(row,allow_nan=False),flush=True)
             print("SUMMARY",json.dumps({k:v for k,v in row.items() if k!="requests"}),flush=True)
         # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
-        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("final_agrees_with_file") and
+        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("observations",{}).get("submission_channel")=="python_numeric_stdout" and
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
