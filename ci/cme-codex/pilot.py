@@ -1,0 +1,364 @@
+"""One personal Codex compatibility pair, no official parity claim."""
+import collections
+import hashlib
+import http.server
+import json
+import math
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import data
+
+Q = "q001"
+MODEL = "deepseek-v4.1-flash-1214"
+VERSION = "0.177.4"
+URL = "https://api.chatanywhere.tech/v1/responses"
+GATEWAY = "172.30.51.1"
+PORT = 8765
+NET = "cme-codex-internal"
+IMAGE = "cme-codex-pilot:0.177.4"
+BASE = data.BASE
+TASK = data.WORK / "harbor" / Q
+OUT = BASE / "receipts"
+CONFIG = BASE / "codex.toml"
+DUMMY = "cme-pilot-restricted-local-proxy"
+LIMIT = 12
+TOML = f'''model = "{MODEL}"
+model_provider = "cme"
+web_search = "disabled"
+[model_providers.cme]
+name = "ChatAnywhere pilot"
+base_url = "http://{GATEWAY}:{PORT}/v1"
+env_key = "OPENAI_API_KEY"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+supports_websockets = false
+[feedback]
+enabled = false
+'''
+def command(args, name, timeout=600, env=None, stdin=None, check=True):
+    OUT.mkdir(exist_ok=True)
+    with (BASE / (name + ".private.log")).open("wb") as out:
+        result = subprocess.run(args, input=stdin, stdout=out, stderr=subprocess.STDOUT,
+                                env=env, timeout=timeout)
+    if check and result.returncode:
+        print("FAILED", name, "exit", result.returncode, flush=True)
+        raise RuntimeError(name)
+    return result.returncode
+
+def capture(args, timeout=40):
+    return subprocess.check_output(args, timeout=timeout).decode().strip()
+
+def numeric(v):
+    return type(v) in (float, int) and math.isfinite(v)
+
+def prepare():
+    # Only the Q001 task is rendered. Fetch pinned inputs and evaluator dependencies.
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(data.obtain, data.M["files"]))
+    sys.path.insert(0, str(data.SRC / "adapter"))
+    from cme_spectrumbench.adapter import CMESpectrumBenchAdapter
+    CMESpectrumBenchAdapter(TASK.parent, task_ids=[Q], source_dir=data.SRC, overwrite=True).run()
+    data.require(data.prompt(Q,"original") == data.prompt(Q,"harbor"), "Prompt mismatch")
+    # Both agents receive the upstream question and exactly the same submission interface.
+    original = data.prompt(Q,"original")
+    footer = (TASK / "instruction.md").read_text().split("## Harbor submission", 1)[1]
+    instruction = original + "\n\n## Harbor submission" + footer
+    (TASK / "instruction.md").write_text(instruction)
+    CONFIG.write_text(TOML)
+    env = TASK / "environment"
+    layer = (
+        "\nRUN apt-get update && apt-get install -y --no-install-recommends "
+        "nodejs npm ca-certificates git ripgrep bash && rm -rf /var/lib/apt/lists/*\n"
+        f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
+    )
+    dockerfile = env / "Dockerfile"
+    dockerfile.write_text(dockerfile.read_text() + layer)
+    (env / "docker-compose.yaml").write_text(
+        "services:\n  main:\n    security_opt: [no-new-privileges:true]\n"
+        "    pids_limit: 256\nnetworks:\n  default:\n    external: true\n"
+        f"    name: {NET}\n"
+    )
+    # Capture only the submitted scalar after the existing verifier runs; not a change to grading.
+    test = TASK / "tests/test.sh"
+    test.write_text(test.read_text() + '''
+python3 -I - "$(dirname "$0")" <<'PY'
+import sys,json,math
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from score import read_answer
+try:
+    v=read_answer(Path("/workspace/answer.json"))
+    if type(v) not in (int,float) or not math.isfinite(v): v=None
+except Exception:
+    v=None
+Path("/logs/verifier/submitted.json").write_text(json.dumps(v,allow_nan=False))
+PY
+''')
+    # Offline scoring call validates the frozen evaluator before any paid request.
+    v = json.loads((TASK / "solution/answer.json").read_text())
+    data.require(numeric(v), "Q001 expected scalar")
+    scores = data.evaluate(Q, v)
+    data.require(all(math.isclose(x, 1.0, abs_tol=1e-9) for x in scores.values()), "Oracle mismatch")
+    print("OFFLINE scoring check passed; Q001 rendered only", flush=True)
+    command(["docker","build","--quiet","-t",IMAGE,str(env)],"build",timeout=900)
+    version = capture(["docker","run","--rm","--network","none",IMAGE,"codex","--version"])
+    data.require(version == "codex-cli "+VERSION, "Codex version mismatch")
+    print("OFFLINE pinned version",version,flush=True)
+    # Verify the image has neither source solutions nor a host socket.
+    command(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
+             "test ! -e /tests && test ! -e /solution && test ! -e /var/run/docker.sock"], "image-check")
+    OUT.mkdir(exist_ok=True)
+    data.save(OUT/"protocol.json",dict(question=Q,model=MODEL,codex=VERSION,harbor="0.31.0",
+              provider=URL,request_max_retries=0,stream_max_retries=0,request_cap_per_side=LIMIT,
+              prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
+              image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
+              upstream=data.REV,adapter=data.PR,scope="compatibility only",
+              shared_submission="same upstream question and Harbor JSON submission on both sides"))
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*a,**kw): return None
+
+class Proxy(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def __init__(self,key):
+        super().__init__((GATEWAY,PORT), Handler)
+        self.key=key
+        self.lock=threading.Lock()
+        self.active=None
+        self.rows=[]
+        self.seen=set()
+        self.failed=False
+
+    def begin(self,side):
+        with self.lock:
+            self.active=side
+            self.rows=[]
+            self.seen=set()
+            self.failed=False
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(204);self.end_headers()
+        else:
+            self.send_error(404)
+    def do_POST(self):
+        srv=self.server
+        if self.path!="/v1/responses" or self.headers.get("Authorization")!="Bearer "+DUMMY:
+            self.send_error(403);return
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=1_500_000: raise ValueError()
+            raw=self.rfile.read(n)
+            payload=json.loads(raw)
+            if payload.get("model")!=MODEL or payload.get("stream") is not True: raise ValueError()
+        except Exception:
+            self.send_error(400);return
+        digest=hashlib.sha256(raw).hexdigest()
+        with srv.lock:
+            if srv.active is None or srv.failed or len(srv.rows)>=LIMIT or digest in srv.seen:
+                self.send_error(429);return
+            row={"request":len(srv.rows)+1,"status":None,"completed":False,"usage":None,
+                 "function_calls":0}
+            srv.rows.append(row)
+            srv.seen.add(digest)
+        request=urllib.request.Request(URL,data=raw,method="POST",headers={
+            "Authorization":"Bearer "+srv.key,"Content-Type":"application/json",
+            "Accept":"text/event-stream"})
+        started=False
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request,timeout=90) as r:
+                row["status"]=r.status
+                if r.headers.get_content_type()!="text/event-stream":
+                    raise ValueError("non_sse")
+                self.send_response(r.status);self.send_header("Content-Type","text/event-stream")
+                self.send_header("Cache-Control","no-cache");self.end_headers()
+                started=True
+                for line in r:
+                    if line.startswith(b"data:"):
+                        try: e=json.loads(line[5:])
+                        except ValueError: e={}
+                        kind=e.get("type")
+                        if kind=="response.output_item.done" and e.get("item",{}).get("type") in ("function_call","custom_tool_call"):
+                            row["function_calls"]+=1
+                        if kind=="response.completed":
+                            resp=e.get("response",{})
+                            row["completed"]=resp.get("status")=="completed" and str(resp.get("model","")).lower()==MODEL
+                            u=resp.get("usage") or {}
+                            row["usage"]={k:u[k] for k in ("input_tokens","output_tokens","total_tokens") if type(u.get(k))==int}
+                            cache=(u.get("input_tokens_details") or {}).get("cached_tokens")
+                            if type(cache)==int: row["usage"]["cached_tokens"]=cache
+                    self.wfile.write(line);self.wfile.flush()
+        except urllib.error.HTTPError as e:
+            row["status"]=e.code
+            row["error"]="upstream_http"
+            if not started: self.send_error(e.code)
+        except Exception as e:
+            row["error"]=type(e).__name__
+            if not started: self.send_error(502)
+        finally:
+            if not row["completed"]:
+                with srv.lock: srv.failed=True
+            print("API",srv.active,json.dumps(row),flush=True)
+
+def parse_events(path):
+    events=[]
+    if path.is_file():
+        for line in path.read_text(errors="replace").splitlines():
+            try: event=json.loads(line)
+            except ValueError: continue
+            if isinstance(event,dict): events.append(event)
+    types=collections.Counter()
+    cmds=0; python_cmds=0; successful_cmds=0; final=None
+    for e in events:
+        if e.get("type")=="item.completed":
+            item=e.get("item") or {}
+            kind=item.get("type","unknown")
+            if kind in ("command_execution","file_change","agent_message","reasoning","mcp_tool_call","web_search","todo_list"):
+                types[kind]+=1
+            if kind=="command_execution":
+                cmds+=1
+                if "python" in str(item.get("command","")).lower(): python_cmds+=1
+                if item.get("exit_code")==0: successful_cmds+=1
+            if kind=="agent_message": final=item.get("text")
+    return dict(turn_completed=any(e.get("type")=="turn.completed" for e in events),
+                error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
+                completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
+                successful_commands=successful_cmds),final
+
+def original(env):
+    name="cme-codex-original"
+    result=OUT/"original"
+    result.mkdir()
+    try:
+        command(["docker","run","--rm","-d","--name",name,"--network",NET,
+                 "--security-opt","no-new-privileges:true","--pids-limit","256",
+                 IMAGE,"sleep","infinity"],"original-start",env=env)
+        command(["docker","exec",name,"mkdir","-p","/tmp/cme-codex"],"original-home",env=env)
+        command(["docker","cp",str(CONFIG),name+":/tmp/cme-codex/config.toml"],"original-config",env=env)
+        code=command(["docker","exec","-i","-w","/workspace","-e","CODEX_HOME=/tmp/cme-codex",
+                      "-e","OPENAI_API_KEY="+DUMMY,"-e","CODEX_API_KEY=",name,"codex","exec",
+                      "--dangerously-bypass-approvals-and-sandbox","--skip-git-repo-check",
+                      "--model",MODEL,"--json","--enable","unified_exec","--","-"],
+                     "original-events",timeout=900,env=env,stdin=(TASK/"instruction.md").read_bytes(),check=False)
+        obs,final=parse_events(BASE/"original-events.private.log")
+        # Bounded non-following scalar read. Never print the answer.
+        extractor='''import os,stat,json,math
+try:
+ f=os.fdopen(os.open("/workspace/answer.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb")
+ if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError()
+ b=f.read(65537)
+ if len(b)>65536: raise ValueError()
+ v=json.loads(b)
+ if type(v) not in (int,float) or not math.isfinite(v): v=None
+except Exception: v=None
+print(json.dumps(v))
+'''
+        raw=capture(["docker","exec",name,"python","-I","-c",extractor])
+        answer=json.loads(raw)
+        return code,obs,answer,final,None
+    finally:
+        subprocess.run(["docker","rm","-f",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
+
+def harbor(env):
+    result=OUT/"harbor"
+    result.mkdir()
+    code=command([str(pathlib.Path(sys.executable).parent/"harbor"),"run","--path",str(TASK),
+                  "--agent","codex","--model","openai/"+MODEL,"--env","docker",
+                  "--ak","version="+VERSION,"--ak","skip_install=true","--ak","config="+str(CONFIG),
+                  "--n-concurrent","1","--max-retries","0","--delete","--quiet",
+                  "--jobs-dir",str(result/"jobs"),"--job-name","job"],
+                 "harbor-console",timeout=1300,env=env,check=False)
+    job=result/"jobs/job"
+    paths=list(job.glob("*/result.json"))
+    if len(paths)!=1:
+        return code,{},None,None,None
+    trial=data.read(paths[0]); parent=paths[0].parent
+    obs,final=parse_events(parent/"agent/codex.txt")
+    obs["harbor_trial_error"]=bool(trial.get("exception_info"))
+    obs["harbor_agent"]=trial.get("agent_info",{}).get("name")
+    obs["harbor_version"]=trial.get("agent_info",{}).get("version")
+    obs["harbor_environment"]=trial.get("config",{}).get("environment",{}).get("type")
+    p=parent/"verifier/submitted.json"
+    answer=data.read(p) if p.is_file() else None
+    p=parent/"verifier/reward.txt"
+    reward=float(p.read_text()) if p.is_file() else None
+    return code,obs,answer,final,reward
+
+def live():
+    key=os.environ.pop("CHATANYWHERE_API_KEY","")
+    data.require(bool(key),"Missing repository secret")
+    env=dict(os.environ,OPENAI_API_KEY=DUMMY,HARBOR_TELEMETRY="0")
+    # Prevent the real credential entering subprocess environments.
+    data.require("CHATANYWHERE_API_KEY" not in env,"Secret isolation")
+    command(["docker","network","create","--internal","--subnet","172.30.51.0/24",
+             "--gateway",GATEWAY,"--opt","com.docker.network.bridge.name=cme-codex-br",NET],"network",env=env)
+    proxy=None
+    try:
+        # Only the restricted proxy is reachable from trial containers on the host.
+        command(["sudo","iptables","-I","INPUT","1","-i","cme-codex-br","-j","DROP"],"firewall-deny",env=env)
+        command(["sudo","iptables","-I","INPUT","1","-i","cme-codex-br","-d",GATEWAY,
+                 "-p","tcp","--dport",str(PORT),"-j","ACCEPT"],"firewall-allow",env=env)
+        proxy=Proxy(key)
+        thread=threading.Thread(target=proxy.serve_forever,daemon=True);thread.start()
+        command(["docker","run","--rm","--network",NET,IMAGE,"python","-c",
+                 f'import urllib.request; assert urllib.request.urlopen("http://{GATEWAY}:{PORT}/health",timeout=3).status==204; assert not any(l.split()[1]=="00000000" for l in open("/proc/net/route").readlines()[1:])'],
+                "network-check",env=env)
+        print("OFFLINE isolated Docker network and proxy health passed",flush=True)
+        reports=[]
+        for side,run in [("original",original),("harbor",harbor)]:
+            proxy.begin(side)
+            start=time.monotonic()
+            try:
+                code,obs,answer,final,reward=run(env)
+                answer=answer if numeric(answer) else None
+                scores=data.evaluate(Q,answer)
+                native=data.extract(final,Q) if final else None
+                native_scores=data.evaluate(Q,native) if numeric(native) else None
+                row=dict(side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
+                         upstream_original=scores["original"],upstream_minus=scores["minus"],
+                         native_final_extraction_scores=native_scores,harbor_verifier=reward,
+                         verifier_matches_minus=(math.isclose(reward,scores["minus"],abs_tol=1e-9)
+                                                  if reward is not None else None))
+            except Exception as e:
+                row=dict(side=side,error=type(e).__name__,upstream_original=None,upstream_minus=None,
+                         harbor_verifier=None)
+            with proxy.lock:
+                proxy.active=None
+                requests=list(proxy.rows)
+            usage=[r["usage"] for r in requests]
+            totals={k:sum(u[k] for u in usage) if usage and all(u and k in u for u in usage) else None
+                    for k in ("input_tokens","output_tokens","total_tokens","cached_tokens")}
+            row.update(requests=requests,usage=totals,elapsed_s=round(time.monotonic()-start,2))
+            reports.append(row)
+            data.save(OUT/"summary.json",reports)
+            print("RESULT",json.dumps(row,allow_nan=False),flush=True)
+        # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
+        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and
+               r.get("observations",{}).get("turn_completed") and
+               r.get("observations",{}).get("command_calls",0)>0 and
+               r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
+        ok=ok and reports[1].get("verifier_matches_minus") is True and not reports[1].get("observations",{}).get("harbor_trial_error")
+        print("COMPATIBILITY_PAIR", "PASS" if ok else "FAIL",flush=True)
+        sys.exit(0 if ok else 1)
+    finally:
+        if proxy: proxy.shutdown();proxy.server_close()
+        subprocess.run(["sudo","iptables","-D","INPUT","-i","cme-codex-br","-d",GATEWAY,"-p","tcp","--dport",str(PORT),"-j","ACCEPT"],capture_output=True)
+        subprocess.run(["sudo","iptables","-D","INPUT","-i","cme-codex-br","-j","DROP"],capture_output=True)
+        subprocess.run(["docker","network","rm",NET],capture_output=True)
+
+if __name__=="__main__":
+    os.umask(0o077)
+    if sys.argv[1:] == ["prepare"]: prepare()
+    elif sys.argv[1:] == ["live"]: live()
+    else: raise SystemExit("Invalid stage")
