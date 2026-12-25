@@ -1,0 +1,89 @@
+name: CME offline instructions audit
+on:
+  push:
+    branches: [cme-spectrumbench-codex-pilot]
+    paths: ['.github/workflows/cme-native-audit.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'Godel-Infinity-Machine/adapters' &&
+      github.run_attempt == 1 &&
+      github.event.head_commit.message == 'Check only local first payloads with no upstream or repository credentials'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        question: [q190]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CME_QUESTION: ${{ matrix.question }}
+      HARBOR_TELEMETRY: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-codex
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Offline preparation and pinned Codex Docker build
+        working-directory: ci/cme-codex
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m py_compile pilot.py data.py
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          uv venv --python "$(command -v python)" .venv
+          uv pip install -q --python .venv/bin/python -r host.lock
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          .venv/bin/python pilot.py prepare
+      - name: Inspect public formats and compare Codex instructions with offline rejection
+        working-directory: ci/cme-codex
+        run: |
+          .venv/bin/python - <<'PY'
+          # Offline request equality check. Reject every request before any external I/O.
+          from pathlib import Path
+          import os, sys, threading, json, re, tomllib, difflib
+          import pilot as p
+          assert not os.getenv("CHATANYWHERE_API_KEY")
+          d=p.data
+          c=tomllib.loads(p.CONFIG.read_text())
+          for q in ("q012","q037","q126","q190"):
+              s=d.prompt(q,"original").split("\n\n",1)[-1]
+              print("FORMAT",q,len(s),d.shape(q),s.count(str(d.shape(q))),s.count("["),s.count("]"),flush=True)
+              # Public instructions only. Remove numerical exemplars.
+              print("STYLE",q,re.sub(r"\[[^\]]{80,}\]","[...]",s,flags=re.S)[-340:].replace("\n"," "),flush=True)
+          records={}
+          def inspect(handler):
+              x=json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+              dev=[e for e in x["input"] if e.get("role")=="developer"]
+              records[handler.server.active]=dev
+              handler.send_error(400)
+          p.Handler.do_POST=inspect
+          # No credential and no upstream. Never create a valid trial receipt.
+          def compare():
+              a,b=[json.dumps(records[k],sort_keys=True) for k in ["original","harbor"]]
+              print("DEVCOUNTS",len(a),len(b),a==b,flush=True)
+              for label,x in [("orig",a),("harbor",b)]:
+                  print("DEV",label,"custom",c["developer_instructions"] in x, "oldhome", "/tmp/cme-codex" in x,"newhome","/installed-agent/codex-home" in x,flush=True)
+              for code,i,j,k,l in difflib.SequenceMatcher(None,a,b,autojunk=False).get_opcodes():
+                  if code=="equal":continue
+                  def safe(x):
+                      return re.sub(r"[^a-zA-Z0-9_ /.:+-]","",x[:90])
+                  print("DELTA",safe(a[max(0,i-25):j+20]),"vs",safe(b[max(0,k-25):l+20]),flush=True)
+              assert len(records)==2
+          os.environ['CHATANYWHERE_API_KEY']='offline-invalid-placeholder'
+          p.data.save=lambda *a:None
+          import contextlib,io
+          try:
+              with contextlib.redirect_stdout(io.StringIO()):p.live()
+          except SystemExit:compare()
+          PY
