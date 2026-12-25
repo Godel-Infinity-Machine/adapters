@@ -35,6 +35,9 @@ LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
+developer_instructions = "Use Python locally on the supplied CSVs. This is a text-only interpreter, with no image input. Keep command outputs compact. You have at most 30 model requests and 900 seconds. Return the requested numeric result directly in the final message, with no additional prose."
+[features]
+view_image = false
 [model_providers.cme]
 name = "ChatAnywhere pilot"
 base_url = "http://{GATEWAY}:{PORT}/v1"
@@ -96,9 +99,6 @@ if args==['--version']:
     sys.exit(subprocess.run([cli,*args],stderr=subprocess.DEVNULL).returncode)
 if not args or args[0]!='exec':
     os.execv(cli,[cli,*args])
-# One synchronous shell tool instead of requiring an additional stdin session tool.
-for i in range(len(args)-1):
-    if args[i:i+2]==['--enable','unified_exec']: args[i]='--disable'
 with tempfile.TemporaryDirectory() as d:
     path=d+'/last.txt'
     result=subprocess.run([cli,'exec','--output-last-message',path,*args[1:]])
@@ -176,7 +176,7 @@ PY
     version = capture(["docker","run","--rm","--network","none",IMAGE,"codex","--version"])
     data.require(version == "codex-cli "+VERSION, "Codex version mismatch")
     print("OFFLINE pinned version",version,flush=True)
-    command(["docker","run","--rm","--network","none",IMAGE,"codex","exec","--disable","unified_exec","--help"],"cli-syntax")
+    command(["docker","run","--rm","--network","none",IMAGE,"codex","exec","--enable","unified_exec","--help"],"cli-syntax")
     # Exercise the exact upstream parser and JSON bridge on synthetic non-secret input.
     synthetic=-1.25 if data.shape(Q)==1 else [-1.25]*data.shape(Q)
     response=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
@@ -227,12 +227,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(403);return
         try:
             n=int(self.headers.get("Content-Length","0"))
-            if not 0<n<=1_500_000: raise ValueError()
+            if not 0<n<=1_500_000:
+                print("GATE",srv.active,"bad_size",n,flush=True)
+                raise ValueError()
             raw=self.rfile.read(n)
             payload=json.loads(raw)
             if payload.get("model")!=MODEL or payload.get("stream") is not True: raise ValueError()
         except Exception:
+            print("GATE",srv.active,"invalid_request",flush=True)
             self.send_error(400);return
+        # Refuse visual inputs, and keep the available tool list text-only even
+        # on CLI builds where disabling the feature leaves the descriptor present.
+        if any(x.get("type")=="input_image" for it in payload.get("input",[]) if isinstance(it,dict)
+               for x in (it.get("content") or it.get("output") or []) if isinstance(x,dict)):
+            print("GATE",srv.active,"unexpected_image",flush=True)
+            self.send_error(400); return
+        tools=payload.get("tools",[])
+        if any(t.get("name")=="view_image" for t in tools):
+            payload["tools"]=[t for t in tools if t.get("name")!="view_image"]
+            raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()
+            print("GATE",srv.active,"removed_visual_descriptor",flush=True)
+        if not srv.rows:
+            print("TOOLS",srv.active,[t["name"] for t in payload.get("tools",[]) if t.get("name") in ("exec_command","write_stdin","shell_command","shell","view_image")],flush=True)
         digest=hashlib.sha256(raw).hexdigest()
         with srv.lock:
             if srv.active is None or srv.failed or len(srv.rows)>=LIMIT or digest in srv.seen:
@@ -420,7 +436,7 @@ def live(harbor_only=False):
             usage=[r["usage"] for r in requests]
             totals={k:sum(u[k] for u in usage) if usage and all(u and k in u for u in usage) else None
                     for k in ("input_tokens","output_tokens","total_tokens","cached_tokens")}
-            row.update(requests=requests,usage=totals,elapsed_s=round(time.monotonic()-start,2))
+            row.update(rollout=os.environ.get("CME_ROUND","smoke"),requests=requests,usage=totals,elapsed_s=round(time.monotonic()-start,2))
             reports.append(row)
             data.save(OUT/"summary.json",reports)
             print("RESULT",json.dumps(row,allow_nan=False),flush=True)
