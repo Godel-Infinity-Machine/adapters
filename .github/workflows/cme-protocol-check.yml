@@ -26,6 +26,7 @@ jobs:
               print('SOURCE',n)
               for i,l in enumerate(b.decode().splitlines()):
                   if re.search(r'(?i)api.key|password|authorization|token\s*=|secret',l): continue
+                  if n=='server/query.py' and (82<=i<139 or 1224<=i<1279): print('IMPLEMENTATION',i+1,l)
                   if re.search(r'(?i)qwen_agent|interpreter|tool_choice|max_tokens|temperature|extract_value|tag|final answer|answer format|output format|your answer|respond with|output only|return only|array of|format your|provide your|return your|answer should|answer must|system.prompt|formatting|decimal places|<answer>|only output|response format|maximum number|reasoning effort',l):
                       print('METHOD',i+1,l.strip()[:330])
           PY
@@ -37,6 +38,8 @@ jobs:
           import pypdf,re
           for i,p in enumerate(pypdf.PdfReader('/tmp/cme-paper.pdf').pages):
               s=' '.join(p.extract_text().split())
+              if i in (4,6):
+                  for m in re.finditer('interpreter',s): print('METHODS',i+1,s[m.start()-30:m.end()+470])
               for m in list(re.finditer(r'(?i)code interpreter|python interpreter|Qwen.Agent|tool calls|maximum number|token budget|temperature|answer format|regular expression|output format|answer extraction',s))[:3]:
                   print('PAPER',i+1,s[max(0,m.start()-60):m.end()+110])
           PY
