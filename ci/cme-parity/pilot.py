@@ -150,6 +150,11 @@ def start():
                     rows.append(row)
             if bad:
                 sys.exit(1)
+            if stage == "smoke" and len(rows) == 2:
+                require(
+                    any(x["parsed"] for x in rows),
+                    "Neither trial in the first pair submitted a numeric answer",
+                )
     if stage == "smoke":
         summary = export(target, rows, stage, meta)
         require(

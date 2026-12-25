@@ -1,4 +1,5 @@
 COPY kernel.lock /opt/cme/kernel.lock
 RUN python -m pip install --no-cache-dir -r /opt/cme/kernel.lock \
  && useradd --create-home --uid 10001 analyst
+RUN cp /usr/local/lib/python3.12/site-packages/qwen_agent/tools/resource/AlibabaPuHuiTi-3-45-Light.ttf /usr/local/lib/python3.12/site-packages/matplotlib/mpl-data/fonts/ttf/
 COPY kernel.py /opt/cme/kernel.py

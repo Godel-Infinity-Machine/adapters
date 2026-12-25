@@ -90,6 +90,8 @@ def protocol():
         thinking_requested="disabled",
         max_tokens=8192,
         max_calls=bridge.LIMIT,
+        final_turn_without_tools=bridge.FINAL,
+        tool_chars_head_tail=[2048, 2048],
         trial_timeout_s=900,
         full=SUBSET,
         smoke=SMOKE,

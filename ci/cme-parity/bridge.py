@@ -25,6 +25,10 @@ HOSTS = {k: "https://api.chatanywhere." + k + "/v1" for k in ("org", "tech")}
 URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
 MODEL = "deepseek-v4.1-flash-1214"
 LIMIT = 12
+FINAL = (
+    "The Python tool budget is exhausted. Submit your final answer now. "
+    "Use only the numeric answer format requested in the original question."
+)
 for name in ("openai", "httpx2", "httpcore2", "qwen_agent"):
     logging.getLogger(name).setLevel(logging.ERROR)
 
@@ -109,12 +113,19 @@ def fixture(req):
         and body["thinking"]["type"] == "disabled",
         "Bad endpoint",
     )
-    require(
-        body["tools"][0]["function"]["name"] == "code_interpreter",
-        "Missing Python tool",
-    )
     tools = [m for m in body["messages"] if m["role"] == "tool"]
     n = len(tools)
+    if n < 2:
+        require(
+            body["tools"][0]["function"]["name"] == "code_interpreter",
+            "Missing Python tool",
+        )
+    else:
+        require(
+            "tools" not in body
+            and body["messages"][-1] == dict(role="user", content=FINAL),
+            "Missing final answer gate",
+        )
     if n:
         require(
             tools[-1]["tool_call_id"] == "call_" + str(n), "Tool call routing failed"
@@ -211,16 +222,24 @@ def infer(cfg, execute, outdir):
         api_key=key, base_url=URL, timeout=180, max_retries=0, http_client=http
     )
 
+    max_calls = 3 if mock else LIMIT
+
     def stream(**kwargs):
         require(not relay.failed, "Sandbox execution failed")
         require(
-            len(details) < LIMIT and time.monotonic() - started < 850,
+            len(details) < max_calls and time.monotonic() - started < 850,
             "Trial limit reached",
         )
         messages = normalized(kwargs["messages"])
+        # The last request is part of the original total call budget.
+        # No answers, hints or reference data enter this generic finalization turn.
+        final_turn = len(details) + 1 == max_calls
+        if final_turn:
+            messages.append(dict(role="user", content=FINAL))
         history[:] = messages
         item = {
             "request_no": len(details) + 1,
+            "final_only": final_turn,
             "input_tokens": None,
             "output_tokens": None,
             "model": None,
@@ -232,7 +251,7 @@ def infer(cfg, execute, outdir):
             with client.chat.completions.create(
                 model=MODEL,
                 messages=messages,
-                tools=kwargs["tools"],
+                **({} if final_turn else {"tools": kwargs["tools"]}),
                 stream=True,
                 stream_options={"include_usage": True},
                 temperature=0,
@@ -288,7 +307,7 @@ def infer(cfg, execute, outdir):
         complete = bool(
             final and final["role"] == "assistant" and not final.get("function_call")
         )
-        turn_limit = len(details) == LIMIT and not complete
+        turn_limit = len(details) == max_calls and not complete
         require(details and (complete or turn_limit), "No complete assistant reply")
         output = final.get("content", "") if complete else ""
         require(isinstance(output, str), "Unexpected assistant format")

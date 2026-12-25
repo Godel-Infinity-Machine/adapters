@@ -52,8 +52,12 @@ def serve(directory):
                     if not params or len(params) > 60000:
                         raise ValueError
                     result = tool.call(params=params, timeout=30)
-                    if len(result) > 20000:
-                        result = result[:20000] + "\n[tool output truncated]"
+                    if len(result) > 4096:
+                        result = (
+                            result[:2048]
+                            + "\n[tool output truncated]\n"
+                            + result[-2048:]
+                        )
                     response = {"out": result}
                 except Exception as e:
                     response = {"error": type(e).__name__}

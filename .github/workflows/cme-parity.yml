@@ -13,7 +13,7 @@ env:
   PYTHONUNBUFFERED: '1'
 jobs:
   pilot:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Run one CME smoke pilot with ten independent trials')
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Check CME paired final submissions within the twelve-call budget')
     strategy:
       fail-fast: false
       matrix:
