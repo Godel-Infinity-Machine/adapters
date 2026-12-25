@@ -13,17 +13,17 @@ env:
   PYTHONUNBUFFERED: '1'
 jobs:
   pilot:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Check CME paired final submissions within the twelve-call budget')
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Evaluate 19 paired CME tasks for three rounds on the verified pilot protocol')
     strategy:
       fail-fast: false
       matrix:
-        shard: [0]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
       CME_HOST: org
       CME_SHARD: ${{ matrix.shard }}
-      CME_SHARDS: '1'
-      CME_STAGE: smoke
-      CME_EXPECT_PROTOCOL: ''
+      CME_SHARDS: '12'
+      CME_STAGE: full
+      CME_EXPECT_PROTOCOL: '5a6a5cb68275a57094f05d05db8b1f8b288f129a40deeb95c81d0dbe050ca48c'
     runs-on: ubuntu-24.04
     timeout-minutes: 175
     steps:
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-parity/receipts.cms') != ''
         with:
-          name: cme-smoke-part-${{ matrix.shard }}
+          name: cme-full-part-${{ matrix.shard }}
           path: ci/cme-parity/receipts.cms
           if-no-files-found: error
           retention-days: 7
