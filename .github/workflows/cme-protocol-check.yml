@@ -1,0 +1,43 @@
+name: Inspect pinned CME protocol offline from model services
+on:
+  push:
+    branches: [cme-spectrumbench-codex-pilot]
+    paths: ['.github/workflows/cme-protocol-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Inspect pinned prompt, interpreter and answer conventions without credentials
+        working-directory: ci/cme-codex
+        run: |
+          python3 - <<'PY'
+          import urllib.request,hashlib,json,re
+          manifest=json.load(open('sources.json'))
+          for n in ['server/query.py','client/ask.py']+[manifest['questions'][x]['prompt'] for x in ('q012','q037','q126','q190')]:
+              if n not in manifest['files']: continue
+              b=urllib.request.urlopen('https://huggingface.co/datasets/jingene/CMESpectrumBench/resolve/93bfc26f6e84f16869fbab9a85aa8a75604cf994/'+n,timeout=30).read()
+              assert hashlib.sha256(b).hexdigest()==manifest['files'][n]
+              print('SOURCE',n)
+              for i,l in enumerate(b.decode().splitlines()):
+                  if re.search(r'(?i)api.key|password|authorization|token\s*=|secret',l): continue
+                  if re.search(r'(?i)qwen_agent|interpreter|tool_choice|max_tokens|temperature|extract_value|tag|final answer|answer format|output format|your answer|respond with|output only|return only|array of|format your|provide your|return your|answer should|answer must|system.prompt|formatting|decimal places|<answer>|only output|response format|maximum number|reasoning effort',l):
+                      print('METHOD',i+1,l.strip()[:330])
+          PY
+      - name: Locate paper method sections
+        run: |
+          if curl -fsSL --max-time 40 https://arxiv.org/pdf/2610.24304 -o /tmp/cme-paper.pdf; then
+            python -m pip -q install pypdf
+            python - <<'PY'
+          import pypdf,re
+          for i,p in enumerate(pypdf.PdfReader('/tmp/cme-paper.pdf').pages):
+              s=' '.join(p.extract_text().split())
+              for m in list(re.finditer(r'(?i)code interpreter|python interpreter|Qwen.Agent|tool calls|maximum number|token budget|temperature|answer format|regular expression|output format|answer extraction',s))[:3]:
+                  print('PAPER',i+1,s[max(0,m.start()-60):m.end()+110])
+          PY
+          fi
