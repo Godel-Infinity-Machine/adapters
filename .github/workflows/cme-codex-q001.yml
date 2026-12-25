@@ -1,0 +1,57 @@
+name: CME Q001 native Codex compatibility pair
+on:
+  push:
+    branches: [cme-spectrumbench-codex-pilot]
+    paths: ['.github/workflows/cme-codex-q001.yml']
+permissions:
+  contents: read
+jobs:
+  q001:
+    if: >-
+      github.repository == 'Godel-Infinity-Machine/adapters' &&
+      github.run_attempt == 1 &&
+      github.event.head_commit.message == 'Run one native Codex Q001 pair'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      HARBOR_TELEMETRY: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-codex
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Offline preparation and pinned Codex Docker build
+        working-directory: ci/cme-codex
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m py_compile pilot.py data.py
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          uv venv --python "$(command -v python)" .venv
+          uv pip install -q --python .venv/bin/python -r host.lock
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          .venv/bin/python pilot.py prepare
+      - name: Exactly one Q001 original and Harbor attempt
+        working-directory: ci/cme-codex
+        env:
+          CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python pilot.py live
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
+        with:
+          name: cme-codex-q001-safe-metrics
+          path: |
+            ci/cme-codex/receipts/protocol.json
+            ci/cme-codex/receipts/summary.json
+          if-no-files-found: error
+          retention-days: 7
