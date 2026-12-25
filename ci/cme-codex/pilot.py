@@ -5,6 +5,7 @@ import http.server
 import json
 import math
 import os
+import re
 import pathlib
 import subprocess
 import sys
@@ -35,7 +36,7 @@ LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
-developer_instructions = "This is a closed-book, text-only Python interpreter task. Use local Python on the supplied CSV files. Batch your calculations into a few scripts and keep command output short. Plan for at most 8 shell calls in total, including data inspection and verification. Once you have a result, stop exploring. Check the requested number of entries with Python and return the result directly in your final message. For arrays use one complete bracketed comma-separated list of plain decimal numbers. For a scalar use a single decimal number. No commentary or files to submit. Hard limit 30 model requests including the final message, 900 seconds."
+developer_instructions = "This is a closed-book, text-only Python interpreter task. Use local Python on the supplied CSV files. Batch your calculations into a few scripts and keep command output short. Plan for at most 8 shell calls in total, including data inspection and verification. Once you have a result, stop exploring. Check the requested number of entries with Python and return the result directly in your final message. __FORMAT__ No commentary or files to submit. Hard limit 30 model requests including the final message, 900 seconds."
 [features]
 view_image = false
 [model_providers.cme]
@@ -49,6 +50,14 @@ supports_websockets = false
 [feedback]
 enabled = false
 '''
+def output_format(n):
+    if n==1:
+        return "For arrays use one complete bracketed comma-separated list of plain decimal numbers. For a scalar use a single decimal number."
+    return (f"The final message must be a single JSON list with exactly {n} finite numbers. "
+            f"Use Python to assert len(values) == {n}, then print(json.dumps([float(x) for x in values], allow_nan=False)) "
+            "and copy that complete list as your final message. Include the square brackets and commas. "
+            "No ellipses, nested arrays, labels, array() wrappers or code fences.")
+
 def command(args, name, timeout=600, env=None, stdin=None, check=True):
     OUT.mkdir(exist_ok=True)
     with (BASE / (name + ".private.log")).open("wb") as out:
@@ -127,7 +136,8 @@ def prepare():
     (TASK/"environment"/"extract.py").write_text("import json,re,math,sys,os,stat\n"+"\n".join(definitions)
           +"\nLENGTH="+str(data.shape(Q) if data.shape(Q)>1 else 0)+"\n"+EXTRACT)
     (TASK/"environment"/"launcher").write_text(LAUNCHER)
-    CONFIG.write_text(TOML)
+    # Shape only, as specified in the task. Do not disclose any reference values.
+    CONFIG.write_text(TOML.replace("__FORMAT__",output_format(data.shape(Q))))
     env = TASK / "environment"
     layer = (
         "\nRUN apt-get update && apt-get install -y --no-install-recommends "
@@ -202,6 +212,9 @@ class Proxy(http.server.ThreadingHTTPServer):
     def __init__(self,key):
         super().__init__((GATEWAY,PORT), Handler)
         self.key=key
+        self.count=data.read(OUT/'protocol.json')['answer_length']
+        self.first={}
+        self.prompt=(TASK/'instruction.md').read_text()
         self.lock=threading.Lock()
         self.active=None
         self.rows=[]
@@ -250,6 +263,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print("GATE",srv.active,"removed_visual_descriptor",flush=True)
         if not srv.rows:
             print("TOOLS",srv.active,[t["name"] for t in payload.get("tools",[]) if t.get("name") in ("exec_command","write_stdin","shell_command","shell","view_image")],flush=True)
+            # Compare the first wire requests, retaining no model or prompt text in logs.
+            entries=[x for x in payload.get("input",[]) if isinstance(x,dict)]
+            texts=[x.get("text","") for it in entries if it.get("role")=="user" for x in it.get("content",[]) if isinstance(x,dict)]
+            sides={"prompt_present":any(srv.prompt.strip() in t for t in texts),
+                   "exact_user":any(srv.prompt.strip()==t.strip() for t in texts)}
+            for name,v in [("tools",payload.get("tools")),("instructions",payload.get("instructions")),
+                           ("model",payload.get("model")),("user",texts),("reasoning",payload.get("reasoning")),
+                           ("dev",[e for e in entries if e.get("role")=="developer"])]:
+                d=hashlib.sha256(json.dumps(v,sort_keys=True).encode()).hexdigest()
+                if srv.active=="original": srv.first[name]=d
+                else: sides["same_"+name]=(srv.first.get(name)==d)
+            print("WIRE",srv.active,json.dumps(sides),flush=True)
         # Deduplicate the actual CLI input before adding a budget notice.
         digest=hashlib.sha256(raw).hexdigest()
         with srv.lock:
@@ -274,6 +299,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 notice+="At most one last Python command is possible before the final answer. Check length if needed and finish."
             else:
                 notice+="Conclude the calculation now. Check your answer format and length, then return the requested numeric answer without commentary."
+            if srv.count>1:
+                notice+=f" Return exactly {srv.count} numbers as one complete flat JSON list. No omissions."
             payload["input"].append({"role":"developer","content":[{"type":"input_text","text":notice}]})
             row["budget_notice"]=True
             raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()
@@ -444,6 +471,12 @@ def live(harbor_only=False):
                 obs["final_present"]=bool(final and obs.get("turn_completed"))
                 obs["parsed_count"]=len(native) if isinstance(native,list) else int(finite_number(native))
                 obs["expected_count"]=data.shape(Q)
+                if obs["final_present"] and not numeric(native):
+                    # Strictly structural diagnostics: never retain text or candidate values.
+                    bracket=re.search(r"\[(.*?)\]",final,re.S)
+                    obs["parse_check"]={"brackets":bool(bracket),"characters":len(final),
+                        "items":len(bracket[1].split(",")) if bracket else 0,
+                        "abbreviated":("..." in final or "…" in final)}
                 row=dict(question=Q,side=side,exit_code=code,observations=obs,submission_valid=answer is not None,
                          upstream_original=scores["original"],upstream_minus=scores["minus"],
                          native_final_extraction_scores=native_scores,final_agrees_with_file=(native==answer if answer is not None else None),harbor_verifier=reward,
