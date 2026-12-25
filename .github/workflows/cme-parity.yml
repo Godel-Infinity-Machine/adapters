@@ -12,10 +12,20 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
 jobs:
-  controls:
-    if: github.repository == 'Godel-Infinity-Machine/adapters'
+  pilot:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Run one CME smoke pilot with ten independent trials')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0]
+    env:
+      CME_HOST: org
+      CME_SHARD: ${{ matrix.shard }}
+      CME_SHARDS: '1'
+      CME_STAGE: smoke
+      CME_EXPECT_PROTOCOL: ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -37,6 +47,36 @@ jobs:
             exit 1
           }
       - name: Check HTTPS routes without sending credentials
+        id: route
         working-directory: ci/cme-parity
         run: |
           .venv/bin/python -c "from run import binding; print('Host suffix:',binding())"
+
+      - name: Paired pilot on the selected snapshot
+        working-directory: ci/cme-parity
+        env:
+          CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$CHATANYWHERE_API_KEY" ]]; then
+            echo "Missing repository credential"
+            exit 2
+          fi
+          export CME_KEY_FILE="$(mktemp "$RUNNER_TEMP/cme.XXXXXXXX")"
+          trap 'rm -f "$CME_KEY_FILE"' EXIT
+          printf '%s' "$CHATANYWHERE_API_KEY" > "$CME_KEY_FILE"
+          unset CHATANYWHERE_API_KEY
+          .venv/bin/python pilot.py
+      - name: Package encrypted trial data only
+        if: always() && steps.route.outcome == 'success'
+        working-directory: ci/cme-parity
+        run: python -I collect.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('ci/cme-parity/receipts.cms') != ''
+        with:
+          name: cme-smoke-part-${{ matrix.shard }}
+          path: ci/cme-parity/receipts.cms
+          if-no-files-found: error
+          retention-days: 7
