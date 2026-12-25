@@ -1,0 +1,85 @@
+name: CME Codex compatibility - native Responses preflight
+on:
+  push:
+    branches: [cme-spectrumbench-codex-pilot]
+    paths: ['.github/workflows/cme-codex-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'CME Codex: one native Responses probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Single streaming Responses API probe (no retries)
+        env:
+          CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+          model = "deepseek-v4.1-flash-1214"
+          url = "https://api.chatanywhere.org/v1/responses"
+          key = os.environ.get("CHATANYWHERE_API_KEY")
+          if not key:
+              print("PROBE missing_secret")
+              sys.exit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          payload = {"model":model,"input":[{"role":"user","content":[{"type":"input_text","text":"Reply with only OK."}]}],"stream":True,"store":False,"max_output_tokens":64}
+          req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Authorization":"Bearer "+key,"Content-Type":"application/json","Accept":"text/event-stream"}, method="POST")
+          try:
+              with opener.open(req,timeout=60) as r:
+                  ctype = r.headers.get_content_type()
+                  print("PROBE HTTP", r.status, "content_type", ctype)
+                  if ctype != "text/event-stream":
+                      print("PROBE unsupported response media type")
+                      sys.exit(1)
+                  events = []
+                  usage = {}
+                  valid = False
+                  output = False
+                  for line in r:
+                      if not line.startswith(b"data:"):
+                          continue
+                      raw = line[5:].strip()
+                      if raw == b"[DONE]":
+                          break
+                      try:
+                          event = json.loads(raw)
+                      except ValueError:
+                          print("PROBE malformed_event")
+                          sys.exit(1)
+                      kind = event.get("type","")
+                      if kind in ("response.created","response.in_progress","response.output_text.delta","response.output_text.done","response.completed","response.failed","response.incomplete","error"):
+                          events.append(kind)
+                      if kind == "response.output_text.delta" and event.get("delta","").strip():
+                          output = True
+                      if kind == "response.completed":
+                          response = event.get("response",{})
+                          valid = response.get("object") == "response" and response.get("status") == "completed" and str(response.get("model","")).lower() == model
+                          u = response.get("usage") or {}
+                          usage = {k:u[k] for k in ("input_tokens","output_tokens","total_tokens") if isinstance(u.get(k),int)}
+                          break
+                      if kind in ("response.failed","response.incomplete","error"):
+                          break
+                  print("PROBE events",json.dumps(sorted(set(events))))
+                  print("PROBE usage",json.dumps(usage))
+                  print("PROBE compatible",str(valid and output).lower())
+                  sys.exit(0 if valid and output else 1)
+          except urllib.error.HTTPError as e:
+              print("PROBE HTTP",e.code)
+              try:
+                  err=json.loads(e.read(16384)).get("error",{})
+                  if isinstance(err,dict):
+                      allowed={"invalid_request_error","authentication_error","not_found_error","rate_limit_error","server_error","invalid_api_key","model_not_found","unsupported_endpoint","unsupported_model","invalid_request","insufficient_quota"}
+                      print("PROBE error_class",next((err.get(k) for k in ("code","type") if isinstance(err.get(k),str) and err[k] in allowed),"other"))
+              except Exception:
+                  pass
+              sys.exit(1)
+          except Exception as e:
+              print("PROBE connection_or_protocol_failure",type(e).__name__)
+              sys.exit(1)
+          PY
