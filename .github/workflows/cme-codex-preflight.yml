@@ -7,7 +7,8 @@ permissions:
   contents: read
 jobs:
   preflight:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'CME Codex: one native Responses probe'
+    if: >-
+      github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'CME Codex: one native Responses probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
