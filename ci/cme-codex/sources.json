@@ -1,0 +1,365 @@
+{
+  "files": {
+    "adapter/cme_spectrumbench/__init__.py": "75ad4f4c2943325f88064ad2beae890b59674be2bf0404b30afc5584dc4de4bb",
+    "adapter/cme_spectrumbench/adapter.py": "47885f9fc38184bc2b72ebb6b688fb9d6cfc5fddbd4e9da8e073a006e08f5e07",
+    "adapter/cme_spectrumbench/catalog.py": "118a313762b91681f8ec11383a56583f200655c4f0e2ceeade4532502d94ccc9",
+    "adapter/cme_spectrumbench/main.py": "66d741e650650db2ac1b022fd7beb8eef38a20cbcb097c2e23e7a67f3adedaa5",
+    "adapter/cme_spectrumbench/task-template/environment/Dockerfile": "526f96937b87a3d3889becc395aa14d9cb9bc93373c3ccfcbee845504a6ec8f1",
+    "adapter/cme_spectrumbench/task-template/instruction.md": "3263d8934d7830707b9cc921611b42e4d077315db3fcd446fc22a240cad389d5",
+    "adapter/cme_spectrumbench/task-template/solution/solve.sh": "5c57edb3a3288a4a54179f9b678d24c58f0d9db70aab14fc325c4c6260f9fe5b",
+    "adapter/cme_spectrumbench/task-template/task.toml": "3d631850a32c7634ebb34b320aa6f88193a178311b9f1e02542400a37d021f5b",
+    "adapter/cme_spectrumbench/task-template/tests/score.py": "ebcd09febda39b976900d00183c95976856098fc4e29ae1bd45f0069dbfcfe9a",
+    "adapter/cme_spectrumbench/task-template/tests/test.sh": "507d4ae509075fb37d6e18a330726824724ca673641a1fae70a6052a02bd501f",
+    "client/Data_csv/Plots/A1/A1a_r75_n0.csv": "3b99672f07c6a0801724d7668996b704cdf6f8113dc191ba92d1526ff6b12f6b",
+    "client/Data_csv/Plots/A1/A1b_r75_n0.csv": "b50c5e9e6bc062794c300f51531dd228fe89cada2fe4d959881e3a9f7c10d9e9",
+    "client/Data_csv/Plots/A1/A1c_r75_n0.csv": "8d4f387cc2eff99e907d360b4b2b69a760c0ebf031339923a5016171072b85bc",
+    "client/Data_csv/Plots/A1/A1d_r75_n0.csv": "f68e0d8c22d222a54e02bbc9415ddebdecf27dda70c44ffada552a7e949e876d",
+    "client/Data_csv/Plots/B1/B1a.csv": "ee2cb3c5a55f89bf5c75287dcf5aa9a6181ffe6265f0d156c2ceb457c2268481",
+    "client/Data_csv/Plots/B1/B1a_r100_n10.csv": "d04d8e7b7d6b532a4ec65d14e17319781ed49e57f61a85468ceaf865d1cb3869",
+    "client/Data_csv/Plots/B1/B1a_r100_n30.csv": "299d791b411a3ea2345676a3eccc18de8c2c907ba08aee7a14cfc73c4f504f45",
+    "client/Data_csv/Plots/B1/B1b.csv": "7461ee8f15f477e584932b21a8b898d0a6fc96f97b215b03f78bc3609b589a9e",
+    "client/Data_csv/Plots/B1/B1b_r100_n10.csv": "d80225b6ca1b3ef98b3cc697778c015a8c21520c129671dd26b869669c3743d4",
+    "client/Data_csv/Plots/B1/B1b_r100_n30.csv": "aad0f2a85f65b33780ad87dafd9bbdedf627be1310d436d75c2d20b7f2a8e105",
+    "client/Data_csv/Plots/B1/B1c.csv": "66e9b802bd426c997cf93c3761883e1ca0fd2698b4a6be234635985c5ea0bc5f",
+    "client/Data_csv/Plots/B1/B1c_r100_n10.csv": "ba9c34c751bf766fe315c260a256c6b26c5e6119d5db76f07b82eb7cf2b49268",
+    "client/Data_csv/Plots/B1/B1c_r100_n30.csv": "ce680f6948092d487ac338d293e83b4c6267493d430b5d8a26e0e40af06c6b24",
+    "client/Data_csv/Plots/B1/B1d_r100_n10.csv": "10dc457170ccf188a22501fc60c392a94339b97469b07043ee07ebcf7e5c6e67",
+    "client/Data_csv/Plots/B1/B1d_r100_n30.csv": "5eae8db5ed63af1b3d3062407814e0b35b5aec9e291852eb4bff11320dd597fe",
+    "client/Data_csv/Plots/B2/B2a_r100_n40.csv": "df2458927cc954ef81a6caa99d726b5db7ef7bab23bc5ed36dae496bc39261bc",
+    "client/Data_csv/Plots/B2/B2b_r100_n40.csv": "e211ec9fc5209916e48d147aa74471c2d382d895391f811cb7316c6aee1dd6ed",
+    "client/Data_csv/Plots/B2/B2c_r100_n40.csv": "5fe0de03fe951a5b6f0e05f696816c530519568833625578e703a6f1cdd52261",
+    "client/Data_csv/Plots/B2/B2d_r100_n40.csv": "e5529966bab996dcfbdc6a04334505cc576b7bd0e9f6b8f31710131d13c11c7a",
+    "client/Data_csv/Plots/B3/B3a_r100_n20.csv": "62ed74809d1b222aec02989d6943d47a7e720f152304fefca9d4297059164883",
+    "client/Data_csv/Plots/B3/B3b_r100_n20.csv": "7fb9802c58c40ed1ef7197ad11e7d5583f832ccd63520ac620e27deefaf2efea",
+    "client/Data_csv/Plots/B3/B3c_r100_n20.csv": "5516a944146902dd25887d5492b02e4e4374a5c73dc5278660fe4fbdfc705b68",
+    "client/Data_csv/Plots/B3/B3d_r100_n20.csv": "10871fdcdf7b57b945c0492bc1b2019538517a0b96c6fb8923602963a1ad5415",
+    "client/Data_csv/Plots/B4/B4a.csv": "37c2ab918e4ac14a51ec0034a955dc3875cb8f60b242dbff0f63fb15172bd12e",
+    "client/Data_csv/Plots/B4/B4a_r100_n10.csv": "a3dd57dcb35b2b9d4ce3a45a26e3074e53ffe268f94bd87925dc4086d9982d20",
+    "client/Data_csv/Plots/B4/B4a_r100_n30.csv": "967b278264991cb20e1989d26db36883f3d1e7b6a346843770c0426de9896469",
+    "client/Data_csv/Plots/B4/B4b.csv": "c1a5fa0481179e13b03b1ba6236c9797c240aad771846deebb3bc72713e8e145",
+    "client/Data_csv/Plots/B4/B4b_r100_n10.csv": "201a0a67ebc7a8ce492ea6d7839a55540727c8773be5fc990abe876dccdccaab",
+    "client/Data_csv/Plots/B4/B4b_r100_n30.csv": "fc23b409b5c32fdebcd55bbb086ff643433cec4bcb1005f4850c28d4ea823971",
+    "client/Data_csv/Plots/B4/B4c.csv": "e16a55ab4732711520dc5a63e7571126eebd015369b2432181ec9d8b60e57f11",
+    "client/Data_csv/Plots/B4/B4c_r100_n10.csv": "d9eb4ec359ad4f7c98eb0afb3c67e8086412b1cce33ef08e4c2d3156577083b9",
+    "client/Data_csv/Plots/B4/B4c_r100_n30.csv": "720d4346b33b6fe87faece7c47c760853090804c6fb0c3c993dfd5f4b318384e",
+    "client/Data_csv/Plots/B4/B4d_r100_n10.csv": "efdc4a0cd266955b01956c30f8df9b98252117bc3014811ab171b7ca7ccc8242",
+    "client/Data_csv/Plots/B4/B4d_r100_n30.csv": "bad9c2d0aca51204a6d2a2db165e16a982b186554b4c31be9dc21d58bf5e8dca",
+    "client/Data_csv/Plots/B6/B6a_r100_n40.csv": "040bca4b06236bf3edc3c7ff8028dcf3cb0b10c3b00e83c757fa5d6069970a0c",
+    "client/Data_csv/Plots/B6/B6b_r100_n40.csv": "44498ace701a76bed62281ae6e9e3f9024fc658edbd48f64789a39d8b3c53aca",
+    "client/Data_csv/Plots/B6/B6c_r100_n40.csv": "e023da7e09695b769d0813daa4e62ac7b871d6e8e151d29593a23eb90d89d5e8",
+    "client/Data_csv/Plots/B6/B6d_r100_n40.csv": "f59358a49a9075bf87b94fef712f5165e2b4c15210081f514c21787edd5f5abb",
+    "client/Data_csv/Plots/C1/C1a.csv": "d9bc42491810266d2b31f9d2c7ffc85d24ad08992a17ad46de33ecd03a92e4ae",
+    "client/Data_csv/Plots/C1/C1a_r100_n0.csv": "3f7223f24f8ce46d9263292f86b07615f68dd45a126345e2bdf82e13fbe4c695",
+    "client/Data_csv/Plots/C1/C1b.csv": "b6530432aecd91918eb1d959e738b76f56fe1b0857bba568f590a803a6af69de",
+    "client/Data_csv/Plots/C1/C1b_r100_n0.csv": "18e3669f96b41e9954c1b6e898c65a9f3b6cd8035747d9c342981362fc74fc66",
+    "client/Data_csv/Plots/C1/C1c.csv": "3e0dc5ab36f669ba4b4a097f93dc3860599727e6a000b260b1cbd7488a9421c1",
+    "client/Data_csv/Plots/C1/C1c_r100_n0.csv": "d3ac38d7bdc2ffa8a65d0608cbc44559361ad73013a718f30ecba9d93d47a321",
+    "client/Data_csv/Plots/C1/C1d_r100_n0.csv": "de1de646d4834e104aea6135fdac25c7268addb609da43fbf1d8b60cbdc7d11d",
+    "client/Data_csv/Plots/C4/C4a.csv": "b53b3ac03936e1142ee8aede0cc7abd77a45d07fe595373a623df0ef2ce95878",
+    "client/Data_csv/Plots/C4/C4a_r100_n10.csv": "e040e3f2e563b5d022e07106da4aee4d06d75b1ee790c14479b53f93305acbcf",
+    "client/Data_csv/Plots/C4/C4b.csv": "b4fd77cd2fab839aa20495bdff5942834256badbe3f9e3cde71f3991689832ae",
+    "client/Data_csv/Plots/C4/C4b_r100_n10.csv": "c335dc05f6ea9722e88ce3c7c41ba32fc7d9744a6aa4ebb970cecf2817e35c72",
+    "client/Data_csv/Plots/C4/C4c.csv": "a8f6e3f6a78791d6e7dbc5ab95ed330d0deb2d0553b7dd6968468c5a50754561",
+    "client/Data_csv/Plots/C4/C4c_r100_n10.csv": "f3b26d993e7da55f687d1e2c2b55a788a23a605d07406d8aae306091d79f1624",
+    "client/Data_csv/Plots/C4/C4d_r100_n10.csv": "3dce90fe61f02dd585308ca80681a57a8d9f6358d22e7b461b74d84ceba53ee0",
+    "client/Data_csv/Plots/D1/D1a_L075_r100_n10.csv": "29918a7db81ca2181cb2b4a35f4c84b907e5499f9619e95b0cf24cc2682ffada",
+    "client/Data_csv/Plots/D1/D1b_L075_r100_n10.csv": "fb5267db4080827c54b4a416f0dff45241d6c721b2ebdc1938e649d1c0ba5b77",
+    "client/Data_csv/Plots/D1/D1c_L075_r100_n10.csv": "ee0379a1327bb90ce57356c7e6e9a5e2a4e84058f35234ed8b19f027c9249a6e",
+    "client/Data_csv/Plots/D1/D1d_L075_r100_n10.csv": "16df328b5d57602d4a42b6c9de2c921fd985f576df6f5430ff72bc41b1d570c8",
+    "client/Data_csv/Plots/D2/D2a_r100_n30.csv": "1e765697b5fa1f705831f0c975c02dc6cc16a46c6778da92a2c0a1421a856af4",
+    "client/Data_csv/Plots/D2/D2b_r100_n30.csv": "fc38563bd41fd8176d59dbb01ed1fd438c04458923e1a315b4013a8f56b72aeb",
+    "client/Data_csv/Plots/D2/D2c_r100_n30.csv": "f00059b7c3124ea164bf1547700a0bc17bcef6e013cb87a3df3f12b714760ff9",
+    "client/Data_csv/Plots/D2/D2d_r100_n30.csv": "03c3a9fefad412cf8276addd149b9e1b58f4051d5c4304c2ced04c0a9b3b0356",
+    "client/Data_csv/Plots/D3/D3a_r100_n20.csv": "ee809bd06c9d00c15f1a8ed59215ce172b8b5d6cec43859efd9ca470f9a7532e",
+    "client/Data_csv/Plots/D3/D3b_r100_n20.csv": "18bcf0ab61e1a3cfcf9dd0602f58426f5e008542f01485f893fca6096d42be70",
+    "client/Data_csv/Plots/D3/D3c_r100_n20.csv": "91553ca346d746941ef801e134f6b53fd5adcc8439445165e6d5dc1d01b12fe2",
+    "client/Data_csv/Plots/D3/D3d_r100_n20.csv": "d04cc18ff71fc3db82e706483bf333e78ec119a9c3646b52860118465f67f564",
+    "client/Data_csv/Plots/E1/E1a_r80_n40.csv": "2cbc6aa70c3b1a5164ecce506c99e81cfd0fc3cb18fea60b3c7c10d33c1ee077",
+    "client/Data_csv/Plots/E1/E1b_r80_n40.csv": "c8fe1c815c0535c2fc2edceacc304c1095147f105c997d0d79d10be3ad1fcedd",
+    "client/Data_csv/Plots/E1/E1c_r80_n40.csv": "b0625737dabda00024142d8b2b5e55f13764ced4683f4fcbce8269421bb22ff3",
+    "client/Data_csv/Plots/E1/E1d_r80_n40.csv": "c79ee5c7dbfd5278e32c9e42b4020880b54d57a266f93a5b8c5addd4a3b1ee27",
+    "client/Data_csv/Plots/E3/E3a_r110_n0.csv": "36b4b7acec7d762e7f8d5f3bf3ff805e16ab6e8ed28255a5fad4fa1ced10ba27",
+    "client/Data_csv/Plots/E3/E3b_r110_n0.csv": "46083bbb0179ed1fd9c870b103363475c37eaaabd552492573e789a23ad29a02",
+    "client/Data_csv/Plots/F1/F1a_r75_e20.csv": "7ace7750cb5c8f71caf92f80c60204ee200dfeb5c186d87c7b4a9900289ca590",
+    "client/Data_csv/Plots/F1/F1b_r75_e20.csv": "1c521da7d0ad58c645421a3f86ea6110b514039a3bc882ffe010bc623deddf97",
+    "client/Data_csv/Plots/F1/F1c_r75_e20.csv": "9814cb0cca833ed9b6eb7ff81f69c702575aaf3f7e561c56b9c7f5e425ccf70d",
+    "client/Data_csv/Plots/F1/F1d_r75_e20.csv": "87daec99ed6b17e7b1fa320fa5c67bebc619edc4fd234842a8407536930ec3ac",
+    "client/Data_csv/Plots/F4/F4a_r75_e40.csv": "d664e394e2bde413c9e8ec7c6f370616538e30f5d52a14f6290a37248b8db7da",
+    "client/Data_csv/Plots/F4/F4b_r75_e40.csv": "a229960a4c5fc191f71848f567a1ae5306476271059c193b5bd9b646585c044f",
+    "client/Data_csv/Plots/F4/F4c_r75_e40.csv": "865ce60c243a580391453fcc5273ba9997766f8b78274a38829ba22ad4dd0e19",
+    "client/Data_csv/Plots/F4/F4d_r75_e40.csv": "5595d91258983d21416b513b2f2afcb393f0fa09091ad4ea29def3d6483bab9b",
+    "client/Data_csv/Plots/G2/G2a.csv": "77a7468645dd6c3f771aab963dddab654cbf47fd6e81effa3a1a12319bfcff66",
+    "client/Data_csv/Plots/G2/G2a_r75_e30.csv": "5518d201851a8717693829cedd3598dc50874eb93ae0ce5744255dfa95d0c78a",
+    "client/Data_csv/Plots/G2/G2b.csv": "a19f681a1805d8624a4174bf3c05ac2d52a906ba45939e4eeca5487e14cb4f55",
+    "client/Data_csv/Plots/G2/G2b_r75_e30.csv": "e2403f7a4d22da943f4918bdc72cbfa7d7b799db3655650d7a0b5b965f8b66e9",
+    "client/Data_csv/Plots/G2/G2c.csv": "959a402f29221697ed72ebca5807b88bb16be5cf1ae385e74d3bab0de6176c4d",
+    "client/Data_csv/Plots/G2/G2c_r75_e30.csv": "d475deaed7fd5f3d5285d237b2b6859f65c79a71f8ce73ceb10caa6eba3d50fa",
+    "client/Data_csv/Plots/G2/G2d_r75_e30.csv": "f285b6284ac82d18e442d4fd8510f201c09e213da46041b640198bd4da3a8f73",
+    "client/Data_csv/Plots/G7/G7a.csv": "e1b8266dfde9dd6ce40efeef86af99c048b7a29fe6869aaa97115503596ed0cf",
+    "client/Data_csv/Plots/G7/G7a_r75_e50.csv": "3c11c3c535811f8ae158a1f32749f6088926536a7811817ddcfd912f1d6212c1",
+    "client/Data_csv/Plots/G7/G7b.csv": "eee1c5bbe4e71f13e16450a2a58382b45e51034bd75f3c7ef2616a00ad3ae3fd",
+    "client/Data_csv/Plots/G7/G7b_r75_e50.csv": "4f19675bd60bd8809a47091b7a63c175929d97ea9edf51d5cc2c25321ed8df75",
+    "client/Data_csv/Plots/G7/G7c.csv": "15df96d69f3a184823637c4da5fa62d9bf1cbe8cd52b4bb1de8c04451d0ee2ba",
+    "client/Data_csv/Plots/G7/G7c_r75_e50.csv": "eb51d2f3085f81213969c913cb49948770634c3ed9e12340a234343b62b91c04",
+    "client/Data_csv/Plots/G7/G7d_r75_e50.csv": "52f70af944ab18a12e9c601578f594cdc9fb392e715ff31b97c52745a88b8a7a",
+    "client/Prompts_small/A1/A1_S.txt": "813feb128c4049e0a17f6bda2ae2d7661ccfeddf8732cdb478fc00c8352e3a1c",
+    "client/Prompts_small/B1/B1_S.txt": "e3e60e1f79b69140597ee12766745ba5ed0be923ba201fc52eb18b6d657ac341",
+    "client/Prompts_small/B1/B1_vF_S.txt": "c39e10a12e907115c23f0597a37ba310350471a14f107c08bc831478d0114554",
+    "client/Prompts_small/B2/B2_vF_S.txt": "0fdeae7203be18cb225033a68d0850cb53c9d8b8299faead2e12e941a008e5d7",
+    "client/Prompts_small/B3/B3_vF_S.txt": "c39e10a12e907115c23f0597a37ba310350471a14f107c08bc831478d0114554",
+    "client/Prompts_small/B4/B4_S.txt": "3775eef27479614bd11b92f033fd7fc209476561a27c6ceebe5df2fdba96cce3",
+    "client/Prompts_small/B4/B4_bbE_S.txt": "69706bc1d737d1f1c02301640ff00a76a2b56da0363c6d79a6fe7f8ba9beaea2",
+    "client/Prompts_small/B6/B6_S.txt": "6e8117e55f1abda149d87d12743e6dac6e0d116d6050a895ba3bf59faa36a5f1",
+    "client/Prompts_small/C1/C1_S.txt": "d0d002a47c5c7fb28dd0d5d516b0855ee122639c4eda906324078bf82df9e9ff",
+    "client/Prompts_small/C4/C4_S.txt": "9c55b8531d5d38d074ac8b398a116d6c69c0dc5ed2ef3cdf97d6f444a0841005",
+    "client/Prompts_small/D1/D1_S.txt": "a4371f80b1d917305886ab68a35412c47782ca9094e9b6256bfb16b8cb5e5e03",
+    "client/Prompts_small/D2/D2_S.txt": "e281a7be9e588d0adb10f8af07fc5377c47a35389c3ed48bc62cfb899b162c19",
+    "client/Prompts_small/D3/D3_S.txt": "52b6fb322336848f483c980ee5516fe3ff814ee217539ac5efd589a86ee060e6",
+    "client/Prompts_small/E1/E1_S.txt": "c178ecb2e846688de0719bac13590fd91166f1ba0fad9a273036ad86ba9da5e8",
+    "client/Prompts_small/E3/E3_S.txt": "9323d6a77595872325245e507df7887b093b93cc0720a9e013bd551edfaa73c3",
+    "client/Prompts_small/F1/F1_S.txt": "1d36ba3a66a3b614bdf10f0aa27cb32e02fe093af0d70d22b72d29f720809baa",
+    "client/Prompts_small/F4/F4_S.txt": "60beee36de2e85e6fc0fd1b9e1c1abf8ac8126542248807fcffcfcb89bd39084",
+    "client/Prompts_small/G2/G2_S.txt": "7007ae0706552c728175e4baab32e1de23559a9933729be4bfe5eb46b47e0adc",
+    "client/Prompts_small/G7/G7_S.txt": "be5cfe4faa94e2754ce3248ef899c8444bbc3132bd61689985a9903ba4f887bf",
+    "client/Prompts_varied/A1/A1_r75_n0_C_T_Q.txt": "d0085da63b35aaf17ff074461ad14fa11b91efdc8218d81f73a2cfcfbfa156be",
+    "client/Prompts_varied/B1/B1_r100_n30_C_T_Q.txt": "86e429cb6663e226ca00203ef2cf351de52e6022bdb35d9688c9c3ae402508fd",
+    "client/Prompts_varied/B1/B1_vF_r100_n10_C_T_Q.txt": "25d37b38186456ebbd1a2be76eb338341353cfe0307b39cc8c85d3512ebc1d9e",
+    "client/Prompts_varied/B2/B2_vF_r100_n40_C_T_Q.txt": "a1e7f732574d21ce2ec5e4b3eb79d705eb6c120c4857ebd429b125edaf724a18",
+    "client/Prompts_varied/B3/B3_vF_r100_n20_C_T_Q.txt": "19973614f21a30fffb0bf687924ee9d0423b5dce6658e17eb566fc40fb9719ee",
+    "client/Prompts_varied/B4/B4_bbE_r100_n30_C_T_Q.txt": "d390b551c6dd54b7f68b2b50da8f13f5a80bb45964913939ba61bc6e7a2fd7d2",
+    "client/Prompts_varied/B4/B4_r100_n10_C_T_Q.txt": "8c973071bfeab0a4c4642cdb4995c4771f610874675c5d4095aac9f7924658d0",
+    "client/Prompts_varied/B6/B6_r100_n40_C_T_Q.txt": "1009fee837ba0730514ae5a878e160433cfed287d8234e110ed17a1fbe7fa2de",
+    "client/Prompts_varied/C1/C1_r100_n0_C_T_Q.txt": "d64f4a42c89d37908039a613ac851002fc03c2c21788e28539d31cfe5d6035e0",
+    "client/Prompts_varied/C4/C4_r100_n10_C_T_Q.txt": "2709618c7a68ee53b1eb2e92352d767ffa9f071a03809ef678610fb610386e48",
+    "client/Prompts_varied/D1/D1_L075_r100_n10_C_T_Q.txt": "698c38cce505e9d9eae5d0f04e28aeeeaa9e046e64533a3095fd8d29f03d6e2c",
+    "client/Prompts_varied/D2/D2_r100_n30_C_T_Q.txt": "afd8e866e8d829288fbe9420b99346d66cffcb9bc902b9b822d5f1ba5ba9da47",
+    "client/Prompts_varied/D3/D3_r100_n20_C_T_Q.txt": "68ad9b8e9b11144c9c593259223db96a4d6f88201b51e48602cb718a1aef0894",
+    "client/Prompts_varied/E1/E1_r80_n40_C_T_Q.txt": "fec2d779d229542d780722d1e09f5681e29084adab777bdd298c55936727dfcc",
+    "client/Prompts_varied/E3/E3_r110_n0_C_T_Q.txt": "c85366ecb7b54c4045f2f25f90af735fa02fb2b2f8dcc46d229ee0c9a2bb5f54",
+    "client/Prompts_varied/F1/F1_r75_e20_C_T_Q.txt": "118d46608f42c609b9428ac25579c388da5948c49426d90c6d13d219e58fe976",
+    "client/Prompts_varied/F4/F4_r75_e40_C_T_Q.txt": "0d972132e27083652afcb33b4354fa339047083046a82093b2e4d95852513b2c",
+    "client/Prompts_varied/G2/G2_r75_e30_C_T_Q.txt": "74a691a2f3773391cc79008fc41391a67fca3e11a63c7f7650f7fcbda73d566e",
+    "client/Prompts_varied/G7/G7_r75_e50_C_T_Q.txt": "986b1ab9c0f27c2bf505a717a12079301bda21d09de610f733e37ddebdf720be",
+    "client/Spectra/B1_r100_n10_E.txt": "72a5f2969f86dac7cc693c06b4e450bb3e3f92cfe7074556b92397665678b0e7",
+    "client/Spectra/B1_r100_n10_k.txt": "0b689e0f75a1b6e87c3b65c8912c4dd55b3ffebdf498862256e8dbe7f4e118f0",
+    "client/Spectra/B1_r100_n10_sp.txt": "43ae337abf371b23b6e0f01f3fc0dd2dd3d746b0991b721cd8cbc7b59fe383ca",
+    "client/Spectra/B2_r100_n40_E.txt": "72a5f2969f86dac7cc693c06b4e450bb3e3f92cfe7074556b92397665678b0e7",
+    "client/Spectra/B2_r100_n40_k.txt": "0b689e0f75a1b6e87c3b65c8912c4dd55b3ffebdf498862256e8dbe7f4e118f0",
+    "client/Spectra/B2_r100_n40_sp.txt": "81786f154c77cf5e19b6c69812644d27f7958d216b84df0b981cd6caa9fc966a",
+    "client/Spectra/B3_r100_n20_E.txt": "72a5f2969f86dac7cc693c06b4e450bb3e3f92cfe7074556b92397665678b0e7",
+    "client/Spectra/B3_r100_n20_k.txt": "0b689e0f75a1b6e87c3b65c8912c4dd55b3ffebdf498862256e8dbe7f4e118f0",
+    "client/Spectra/B3_r100_n20_sp.txt": "701192b194604b925deeadaf8918583f263863d4c7b0601619ebeba94429a5d6",
+    "client/ask.py": "028969f3047650483e36930b7896bec087a5ac3a397e7db97749a134da8520b1",
+    "client/eval.py": "4e98597e8bce20c9bf99aa7b9ad25b24b2f247d2bb8656d280e826ef6825dced",
+    "client/init.py": "45c15d5379fb8a3fdfe460393ab9603c671aa27e383e854824d88285d874df2c",
+    "server/query.py": "956245b42217ce1fc2284ef76fc484a2bedc79d4f42b22d1e5ecffa76aa50617"
+  },
+  "questions": {
+    "q001": {
+      "csv": [
+        "client/Data_csv/Plots/A1/A1a_r75_n0.csv",
+        "client/Data_csv/Plots/A1/A1b_r75_n0.csv",
+        "client/Data_csv/Plots/A1/A1c_r75_n0.csv",
+        "client/Data_csv/Plots/A1/A1d_r75_n0.csv"
+      ],
+      "prompt": "client/Prompts_varied/A1/A1_r75_n0_C_T_Q.txt",
+      "solution": "client/Prompts_small/A1/A1_S.txt"
+    },
+    "q009": {
+      "csv": [
+        "client/Data_csv/Plots/B1/B1a_r100_n30.csv",
+        "client/Data_csv/Plots/B1/B1b_r100_n30.csv",
+        "client/Data_csv/Plots/B1/B1c_r100_n30.csv",
+        "client/Data_csv/Plots/B1/B1d_r100_n30.csv",
+        "client/Data_csv/Plots/B1/B1a.csv",
+        "client/Data_csv/Plots/B1/B1b.csv",
+        "client/Data_csv/Plots/B1/B1c.csv"
+      ],
+      "prompt": "client/Prompts_varied/B1/B1_r100_n30_C_T_Q.txt",
+      "solution": "client/Prompts_small/B1/B1_S.txt"
+    },
+    "q012": {
+      "csv": [
+        "client/Data_csv/Plots/B1/B1a_r100_n10.csv",
+        "client/Data_csv/Plots/B1/B1b_r100_n10.csv",
+        "client/Data_csv/Plots/B1/B1c_r100_n10.csv",
+        "client/Data_csv/Plots/B1/B1d_r100_n10.csv"
+      ],
+      "prompt": "client/Prompts_varied/B1/B1_vF_r100_n10_C_T_Q.txt",
+      "solution": "client/Prompts_small/B1/B1_vF_S.txt"
+    },
+    "q025": {
+      "csv": [
+        "client/Data_csv/Plots/B2/B2a_r100_n40.csv",
+        "client/Data_csv/Plots/B2/B2b_r100_n40.csv",
+        "client/Data_csv/Plots/B2/B2c_r100_n40.csv",
+        "client/Data_csv/Plots/B2/B2d_r100_n40.csv"
+      ],
+      "prompt": "client/Prompts_varied/B2/B2_vF_r100_n40_C_T_Q.txt",
+      "solution": "client/Prompts_small/B2/B2_vF_S.txt"
+    },
+    "q033": {
+      "csv": [
+        "client/Data_csv/Plots/B3/B3a_r100_n20.csv",
+        "client/Data_csv/Plots/B3/B3b_r100_n20.csv",
+        "client/Data_csv/Plots/B3/B3c_r100_n20.csv",
+        "client/Data_csv/Plots/B3/B3d_r100_n20.csv"
+      ],
+      "prompt": "client/Prompts_varied/B3/B3_vF_r100_n20_C_T_Q.txt",
+      "solution": "client/Prompts_small/B3/B3_vF_S.txt"
+    },
+    "q037": {
+      "csv": [
+        "client/Data_csv/Plots/B4/B4a_r100_n10.csv",
+        "client/Data_csv/Plots/B4/B4b_r100_n10.csv",
+        "client/Data_csv/Plots/B4/B4c_r100_n10.csv",
+        "client/Data_csv/Plots/B4/B4d_r100_n10.csv",
+        "client/Data_csv/Plots/B4/B4a.csv",
+        "client/Data_csv/Plots/B4/B4b.csv",
+        "client/Data_csv/Plots/B4/B4c.csv"
+      ],
+      "prompt": "client/Prompts_varied/B4/B4_r100_n10_C_T_Q.txt",
+      "solution": "client/Prompts_small/B4/B4_S.txt"
+    },
+    "q044": {
+      "csv": [
+        "client/Data_csv/Plots/B4/B4a_r100_n30.csv",
+        "client/Data_csv/Plots/B4/B4b_r100_n30.csv",
+        "client/Data_csv/Plots/B4/B4c_r100_n30.csv",
+        "client/Data_csv/Plots/B4/B4d_r100_n30.csv"
+      ],
+      "prompt": "client/Prompts_varied/B4/B4_bbE_r100_n30_C_T_Q.txt",
+      "solution": "client/Prompts_small/B4/B4_bbE_S.txt"
+    },
+    "q055": {
+      "csv": [
+        "client/Data_csv/Plots/B6/B6a_r100_n40.csv",
+        "client/Data_csv/Plots/B6/B6b_r100_n40.csv",
+        "client/Data_csv/Plots/B6/B6c_r100_n40.csv",
+        "client/Data_csv/Plots/B6/B6d_r100_n40.csv"
+      ],
+      "prompt": "client/Prompts_varied/B6/B6_r100_n40_C_T_Q.txt",
+      "solution": "client/Prompts_small/B6/B6_S.txt"
+    },
+    "q056": {
+      "csv": [
+        "client/Data_csv/Plots/C1/C1a_r100_n0.csv",
+        "client/Data_csv/Plots/C1/C1b_r100_n0.csv",
+        "client/Data_csv/Plots/C1/C1c_r100_n0.csv",
+        "client/Data_csv/Plots/C1/C1d_r100_n0.csv",
+        "client/Data_csv/Plots/C1/C1a.csv",
+        "client/Data_csv/Plots/C1/C1b.csv",
+        "client/Data_csv/Plots/C1/C1c.csv"
+      ],
+      "prompt": "client/Prompts_varied/C1/C1_r100_n0_C_T_Q.txt",
+      "solution": "client/Prompts_small/C1/C1_S.txt"
+    },
+    "q073": {
+      "csv": [
+        "client/Data_csv/Plots/C4/C4a_r100_n10.csv",
+        "client/Data_csv/Plots/C4/C4b_r100_n10.csv",
+        "client/Data_csv/Plots/C4/C4c_r100_n10.csv",
+        "client/Data_csv/Plots/C4/C4d_r100_n10.csv",
+        "client/Data_csv/Plots/C4/C4a.csv",
+        "client/Data_csv/Plots/C4/C4b.csv",
+        "client/Data_csv/Plots/C4/C4c.csv"
+      ],
+      "prompt": "client/Prompts_varied/C4/C4_r100_n10_C_T_Q.txt",
+      "solution": "client/Prompts_small/C4/C4_S.txt"
+    },
+    "q087": {
+      "csv": [
+        "client/Data_csv/Plots/D1/D1a_L075_r100_n10.csv",
+        "client/Data_csv/Plots/D1/D1b_L075_r100_n10.csv",
+        "client/Data_csv/Plots/D1/D1c_L075_r100_n10.csv",
+        "client/Data_csv/Plots/D1/D1d_L075_r100_n10.csv"
+      ],
+      "prompt": "client/Prompts_varied/D1/D1_L075_r100_n10_C_T_Q.txt",
+      "solution": "client/Prompts_small/D1/D1_S.txt"
+    },
+    "q109": {
+      "csv": [
+        "client/Data_csv/Plots/D2/D2a_r100_n30.csv",
+        "client/Data_csv/Plots/D2/D2b_r100_n30.csv",
+        "client/Data_csv/Plots/D2/D2c_r100_n30.csv",
+        "client/Data_csv/Plots/D2/D2d_r100_n30.csv"
+      ],
+      "prompt": "client/Prompts_varied/D2/D2_r100_n30_C_T_Q.txt",
+      "solution": "client/Prompts_small/D2/D2_S.txt"
+    },
+    "q113": {
+      "csv": [
+        "client/Data_csv/Plots/D3/D3a_r100_n20.csv",
+        "client/Data_csv/Plots/D3/D3b_r100_n20.csv",
+        "client/Data_csv/Plots/D3/D3c_r100_n20.csv",
+        "client/Data_csv/Plots/D3/D3d_r100_n20.csv"
+      ],
+      "prompt": "client/Prompts_varied/D3/D3_r100_n20_C_T_Q.txt",
+      "solution": "client/Prompts_small/D3/D3_S.txt"
+    },
+    "q120": {
+      "csv": [
+        "client/Data_csv/Plots/E1/E1a_r80_n40.csv",
+        "client/Data_csv/Plots/E1/E1b_r80_n40.csv",
+        "client/Data_csv/Plots/E1/E1c_r80_n40.csv",
+        "client/Data_csv/Plots/E1/E1d_r80_n40.csv"
+      ],
+      "prompt": "client/Prompts_varied/E1/E1_r80_n40_C_T_Q.txt",
+      "solution": "client/Prompts_small/E1/E1_S.txt"
+    },
+    "q126": {
+      "csv": [
+        "client/Data_csv/Plots/E3/E3a_r110_n0.csv",
+        "client/Data_csv/Plots/E3/E3b_r110_n0.csv"
+      ],
+      "prompt": "client/Prompts_varied/E3/E3_r110_n0_C_T_Q.txt",
+      "solution": "client/Prompts_small/E3/E3_S.txt"
+    },
+    "q137": {
+      "csv": [
+        "client/Data_csv/Plots/F1/F1a_r75_e20.csv",
+        "client/Data_csv/Plots/F1/F1b_r75_e20.csv",
+        "client/Data_csv/Plots/F1/F1c_r75_e20.csv",
+        "client/Data_csv/Plots/F1/F1d_r75_e20.csv"
+      ],
+      "prompt": "client/Prompts_varied/F1/F1_r75_e20_C_T_Q.txt",
+      "solution": "client/Prompts_small/F1/F1_S.txt"
+    },
+    "q154": {
+      "csv": [
+        "client/Data_csv/Plots/F4/F4a_r75_e40.csv",
+        "client/Data_csv/Plots/F4/F4b_r75_e40.csv",
+        "client/Data_csv/Plots/F4/F4c_r75_e40.csv",
+        "client/Data_csv/Plots/F4/F4d_r75_e40.csv"
+      ],
+      "prompt": "client/Prompts_varied/F4/F4_r75_e40_C_T_Q.txt",
+      "solution": "client/Prompts_small/F4/F4_S.txt"
+    },
+    "q163": {
+      "csv": [
+        "client/Data_csv/Plots/G2/G2a_r75_e30.csv",
+        "client/Data_csv/Plots/G2/G2b_r75_e30.csv",
+        "client/Data_csv/Plots/G2/G2c_r75_e30.csv",
+        "client/Data_csv/Plots/G2/G2d_r75_e30.csv",
+        "client/Data_csv/Plots/G2/G2a.csv",
+        "client/Data_csv/Plots/G2/G2b.csv",
+        "client/Data_csv/Plots/G2/G2c.csv"
+      ],
+      "prompt": "client/Prompts_varied/G2/G2_r75_e30_C_T_Q.txt",
+      "solution": "client/Prompts_small/G2/G2_S.txt"
+    },
+    "q190": {
+      "csv": [
+        "client/Data_csv/Plots/G7/G7a_r75_e50.csv",
+        "client/Data_csv/Plots/G7/G7b_r75_e50.csv",
+        "client/Data_csv/Plots/G7/G7c_r75_e50.csv",
+        "client/Data_csv/Plots/G7/G7d_r75_e50.csv",
+        "client/Data_csv/Plots/G7/G7a.csv",
+        "client/Data_csv/Plots/G7/G7b.csv",
+        "client/Data_csv/Plots/G7/G7c.csv"
+      ],
+      "prompt": "client/Prompts_varied/G7/G7_r75_e50_C_T_Q.txt",
+      "solution": "client/Prompts_small/G7/G7_S.txt"
+    }
+  }
+}
