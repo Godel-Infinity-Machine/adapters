@@ -29,7 +29,7 @@ TASK = data.WORK / "harbor" / Q
 OUT = BASE / "receipts"
 CONFIG = BASE / "codex.toml"
 DUMMY = "cme-pilot-restricted-local-proxy"
-LIMIT = 12
+LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
@@ -295,7 +295,7 @@ def harbor(env):
     reward=float(p.read_text()) if p.is_file() else None
     return code,obs,answer,final,reward
 
-def live():
+def live(harbor_only=False):
     key=os.environ.pop("CHATANYWHERE_API_KEY","")
     data.require(bool(key),"Missing repository secret")
     env=dict(os.environ,OPENAI_API_KEY=DUMMY,HARBOR_TELEMETRY="0")
@@ -316,7 +316,7 @@ def live():
                 "network-check",env=env)
         print("OFFLINE isolated Docker network and proxy health passed",flush=True)
         reports=[]
-        for side,run in [("original",original),("harbor",harbor)]:
+        for side,run in ([("harbor",harbor)] if harbor_only else [("original",original),("harbor",harbor)]):
             proxy.begin(side)
             start=time.monotonic()
             try:
@@ -348,7 +348,7 @@ def live():
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
-        ok=ok and reports[1].get("verifier_matches_minus") is True and not reports[1].get("observations",{}).get("harbor_trial_error")
+        ok=ok and reports[-1].get("verifier_matches_minus") is True and not reports[-1].get("observations",{}).get("harbor_trial_error")
         print("COMPATIBILITY_PAIR", "PASS" if ok else "FAIL",flush=True)
         sys.exit(0 if ok else 1)
     finally:
@@ -361,4 +361,5 @@ if __name__=="__main__":
     os.umask(0o077)
     if sys.argv[1:] == ["prepare"]: prepare()
     elif sys.argv[1:] == ["live"]: live()
+    elif sys.argv[1:] == ["live-harbor-only"]: live(harbor_only=True)
     else: raise SystemExit("Invalid stage")
