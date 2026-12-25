@@ -1,4 +1,4 @@
-name: CME Codex CSV csv10
+name: CME Codex independent CSV comparison
 on:
   push:
     branches: [cme-spectrumbench-codex-pilot]
@@ -6,18 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
-  smoke:
+  paired:
     if: >-
       github.repository == 'Godel-Infinity-Machine/adapters' &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Check upstream CSV convention csv10'
+      github.event.head_commit.message == 'Measure 19 pinned CSV pairs in three independent rounds'
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 12
       matrix:
-        question: ["q012"]
+        question: ["q001", "q009", "q012", "q025", "q033", "q037", "q044", "q055", "q056", "q073", "q087", "q109", "q113", "q120", "q126", "q137", "q154", "q163", "q190"]
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 140
     env:
       CME_QUESTION: ${{ matrix.question }}
       HARBOR_TELEMETRY: '0'
@@ -45,19 +45,40 @@ jobs:
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
           .venv/bin/python pilot.py prepare
-      - name: One original and Harbor attempt with matched ceilings
+      - name: Three independent paired rounds with matched ceilings
         working-directory: ci/cme-codex
         env:
           CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
         run: |
           set -euo pipefail
-          .venv/bin/python pilot.py live
+          umask 077
+          rc=0
+          for round in 1 2 3; do
+            echo "CME_ROUND $round"
+            test ! -e receipts/summary.json
+            test ! -e "receipts/round-$round.json"
+            # Each round has its own Codex homes, containers, proxy state and log folders.
+            # Failure is counted, never retried. A new round is an independent replicate.
+            CME_ROUND="$round" .venv/bin/python pilot.py live || rc=1
+            test -s receipts/summary.json
+            mv receipts/summary.json "receipts/round-$round.json"
+            mv receipts/original "original-$round"
+            mv receipts/harbor "harbor-$round"
+            .venv/bin/python - "receipts/round-$round.json" <<'PYTHON'
+          import json,sys
+          rs=json.load(open(sys.argv[1]))
+          assert [r["side"] for r in rs]==["original","harbor"]
+          if any(q.get("status") in (401,402,403,429) for r in rs for q in r["requests"]):
+              raise SystemExit("Provider authorization, balance or rate limit. Stop this shard.")
+          PYTHON
+          done
+          exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
         with:
-          name: cme-codex-csv10-${{ matrix.question }}-metrics
+          name: cme-codex-3x-${{ matrix.question }}-safe-metrics
           path: |
             ci/cme-codex/receipts/protocol.json
-            ci/cme-codex/receipts/summary.json
+            ci/cme-codex/receipts/round-*.json
           if-no-files-found: error
           retention-days: 7
