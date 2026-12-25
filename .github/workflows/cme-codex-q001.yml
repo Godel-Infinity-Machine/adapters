@@ -1,4 +1,4 @@
-name: CME Codex CSV csv2
+name: CME Codex CSV csv3
 on:
   push:
     branches: [cme-spectrumbench-codex-pilot]
@@ -10,7 +10,7 @@ jobs:
     if: >-
       github.repository == 'Godel-Infinity-Machine/adapters' &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Check upstream CSV convention csv2'
+      github.event.head_commit.message == 'Check upstream CSV convention csv3'
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
         with:
-          name: cme-codex-csv2-${{ matrix.question }}-metrics
+          name: cme-codex-csv3-${{ matrix.question }}-metrics
           path: |
             ci/cme-codex/receipts/protocol.json
             ci/cme-codex/receipts/summary.json
