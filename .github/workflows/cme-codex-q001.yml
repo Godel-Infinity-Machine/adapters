@@ -1,4 +1,4 @@
-name: CME Q001 native Codex Harbor continuation
+name: CME four-question native Codex compatibility
 on:
   push:
     branches: [cme-spectrumbench-codex-pilot]
@@ -6,14 +6,20 @@ on:
 permissions:
   contents: read
 jobs:
-  q001:
+  smoke:
     if: >-
       github.repository == 'Godel-Infinity-Machine/adapters' &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Run one Harbor Q001 after verified request cap truncation'
+      github.event.head_commit.message == 'Run four additional Codex compatibility pairs'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        question: [q012, q037, q126, q190]
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
+      CME_QUESTION: ${{ matrix.question }}
       HARBOR_TELEMETRY: '0'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUNBUFFERED: '1'
@@ -39,17 +45,17 @@ jobs:
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
           .venv/bin/python pilot.py prepare
-      - name: One Harbor Q001 continuation with higher fixed ceiling
+      - name: One original and Harbor attempt with matched ceilings
         working-directory: ci/cme-codex
         env:
           CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
         run: |
           set -euo pipefail
-          .venv/bin/python pilot.py live-harbor-only
+          .venv/bin/python pilot.py live
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
         with:
-          name: cme-codex-q001-safe-metrics
+          name: cme-codex-${{ matrix.question }}-safe-metrics
           path: |
             ci/cme-codex/receipts/protocol.json
             ci/cme-codex/receipts/summary.json
