@@ -1,0 +1,8 @@
+harbor==0.31.0
+qwen-agent==0.0.34
+openai==3.76.1
+soundfile==0.14.0
+numpy==2.3.5
+scipy==1.17.0
+httpx==0.29.0
+httpx2==2.18.2

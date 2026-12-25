@@ -1,0 +1,42 @@
+name: CME paired Docker pilot
+on:
+  push:
+    branches: [cme-spectrumbench-parity]
+permissions:
+  contents: read
+concurrency:
+  group: cme-paired-pilot
+  cancel-in-progress: false
+env:
+  HARBOR_TELEMETRY: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUNBUFFERED: '1'
+jobs:
+  controls:
+    if: github.repository == 'Godel-Infinity-Machine/adapters'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-parity
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install locked host dependencies and stage adapter
+        working-directory: ci/cme-parity
+        run: bash setup.sh
+      - name: Offline scoring and Docker tool round trips without credentials
+        working-directory: ci/cme-parity
+        run: |
+          .venv/bin/python run.py --stage mock || {
+            find results/mock -type f \( -name console.log -o -name exception.txt \) -exec tail -50 {} \;
+            exit 1
+          }
+      - name: Check HTTPS routes without sending credentials
+        working-directory: ci/cme-parity
+        run: |
+          .venv/bin/python -c "from run import binding; print('Host suffix:',binding())"

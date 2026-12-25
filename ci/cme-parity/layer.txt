@@ -1,0 +1,4 @@
+COPY kernel.lock /opt/cme/kernel.lock
+RUN python -m pip install --no-cache-dir -r /opt/cme/kernel.lock \
+ && useradd --create-home --uid 10001 analyst
+COPY kernel.py /opt/cme/kernel.py

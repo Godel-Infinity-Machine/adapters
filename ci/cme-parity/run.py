@@ -1,0 +1,442 @@
+"""Local, resumable original vs Harbor pilot. No upload or PR modification."""
+
+import argparse
+import fcntl
+import importlib.metadata
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+import uuid
+import httpx2
+import bridge
+from data import (
+    BASE,
+    WORK,
+    PR,
+    REV,
+    SMOKE,
+    SUBSET,
+    prepare,
+    read,
+    save,
+    sha,
+    hashed,
+    require,
+    prompt,
+    evaluate,
+    fingerprint,
+    shape,
+)
+from report import export, schedule
+
+OUT = BASE / "results"
+
+
+def binding():
+    p = OUT / "binding.json"
+    preference = os.getenv("CME_HOST", "auto")
+    if p.exists():
+        host = read(p)["host"]
+        require(
+            preference in ("auto", host),
+            "Cannot switch endpoint inside this experiment",
+        )
+        return host
+    for host in list(bridge.HOSTS) if preference == "auto" else [preference]:
+        try:
+            # No Authorization header. An auth challenge also confirms an HTTPS route.
+            with httpx2.Client(
+                trust_env=False, timeout=8, follow_redirects=False
+            ) as client:
+                response = client.get(bridge.HOSTS[host] + "/models")
+            if (
+                response.status_code in (200, 401, 403)
+                and "json" in response.headers.get("content-type", "").lower()
+            ):
+                save(p, dict(host=host))
+                return host
+        except httpx2.HTTPError:
+            pass
+    raise RuntimeError(
+        "No usable TLS route to either authorized endpoint. No key sent."
+    )
+
+
+def protocol():
+    files = [
+        "run.py",
+        "report.py",
+        "bridge.py",
+        "data.py",
+        "kernel.py",
+        "sources.json",
+        "layer.txt",
+        "requirements.txt",
+        "host.lock",
+        "kernel.lock",
+        "checks.py",
+    ]
+    meta = dict(
+        model=bridge.MODEL,
+        url=bridge.URL,
+        adapter_commit=PR,
+        upstream_revision=REV,
+        temperature=0,
+        thinking_requested="disabled",
+        max_tokens=8192,
+        max_calls=bridge.LIMIT,
+        trial_timeout_s=900,
+        full=SUBSET,
+        smoke=SMOKE,
+        agent="Qwen-Agent Assistant, native tool calls, persistent Jupyter inside Docker",
+        harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, submission bridge, no DB or OpenRouter",
+        files={f: hashed(BASE / f) for f in files},
+        tasks_sha=fingerprint(WORK / "harbor"),
+        versions={
+            n: importlib.metadata.version(n)
+            for n in ["harbor", "openai", "httpx2", "qwen-agent", "scipy", "numpy"]
+        },
+    )
+    meta["id"] = sha(json.dumps(meta, sort_keys=True).encode())
+    return meta
+
+
+def command(args, folder, timeout=900, env=None):
+    with (folder / "console.log").open("a") as log:
+        job = subprocess.run(
+            args, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, env=env
+        )
+    require(
+        job.returncode == 0,
+        "Execution failed. Check local " + str(folder / "console.log"),
+    )
+
+
+def original(cfg, folder):
+    name = "cme-" + uuid.uuid4().hex[:12]
+    root = WORK / "original" / cfg["q"]
+    tag = "cme-pilot:" + fingerprint(root)[:20]
+    command(["docker", "build", "--quiet", "-t", tag, str(root)], folder, timeout=900)
+    try:
+        command(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-d",
+                "--network",
+                "none",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--pids-limit",
+                "256",
+                "--name",
+                name,
+                tag,
+                "sleep",
+                "infinity",
+            ],
+            folder,
+            90,
+        )
+        prefix = [
+            "docker",
+            "exec",
+            "--user",
+            "10001",
+            "--env",
+            "HOME=/home/analyst",
+            "--workdir",
+            "/workspace",
+            name,
+        ]
+        command(
+            prefix
+            + [
+                "sh",
+                "-c",
+                'test -w /workspace && test -f /opt/cme/kernel.py && test "$(ls /sys/class/net)" = lo && test ! -e /var/run/docker.sock',
+            ],
+            folder,
+            20,
+        )
+
+        def execute(cmd):
+            r = subprocess.run(
+                prefix + cmd, capture_output=True, text=True, timeout=120
+            )
+            require(
+                r.returncode == 0, "Qwen execution failed in original Docker container"
+            )
+            return bridge.tool_reply(r.stdout)
+
+        def timed_out(*unused):
+            raise TimeoutError("Trial exceeded 900 seconds")
+
+        old = signal.signal(signal.SIGALRM, timed_out)
+        signal.alarm(900)
+        try:
+            bridge.infer(cfg, execute, folder)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=40)
+
+
+def harbor(cfg, folder):
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(BASE),
+        "CME_CONFIG": str(folder / "config.json"),
+        "HARBOR_TELEMETRY": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    command(
+        [
+            str(Path(sys.executable).parent / "harbor"),
+            "run",
+            "--path",
+            str(WORK / "harbor" / cfg["q"]),
+            "--agent",
+            "bridge:ParityAgent",
+            "--env",
+            "docker",
+            "--n-concurrent",
+            "1",
+            "--max-retries",
+            "0",
+            "--delete",
+            "--quiet",
+            "--jobs-dir",
+            str(folder / "jobs"),
+            "--job-name",
+            "job",
+        ],
+        folder,
+        2000,
+        env,
+    )
+
+
+def verify_job(folder, q):
+    job = folder / "jobs/job"
+    run = read(job / "result.json")
+    stats = run["stats"]
+    require(
+        run["n_total_trials"] == stats["n_completed_trials"] == 1
+        and all(
+            stats["n_" + k] == 0
+            for k in (
+                "errored_trials",
+                "cancelled_trials",
+                "pending_trials",
+                "running_trials",
+                "retries",
+            )
+        ),
+        "Harbor trial incomplete or errored",
+    )
+    paths = list(job.glob("*/result.json"))
+    require(len(paths) == 1, "Unexpected trial count")
+    t = read(paths[0])
+    env = t["config"]["environment"]
+    require(
+        env["type"] == "docker" and not env.get("import_path"), "Unexpected backend"
+    )
+    require(
+        t["task_name"] == "cme-spectrumbench/" + q
+        and not t.get("exception_info")
+        and t["task_checksum"]
+        and t["agent_info"]["name"] == "cme-qwen"
+        and t["agent_info"]["version"] == "0.0.34",
+        "Unexpected trial",
+    )
+    value = float((paths[0].parent / "verifier/reward.txt").read_text())
+    require(
+        value == t["verifier_result"]["rewards"]["reward"] and 0 <= value <= 1,
+        "Invalid Harbor reward",
+    )
+    return value
+
+
+def trial(cfg, folder):
+    q, side = cfg["q"], cfg["side"]
+    folder.mkdir(exist_ok=True, parents=True)
+    path = folder / "config.json"
+    if path.exists():
+        require(read(path) == cfg, "Incompatible experiment state")
+    else:
+        save(path, cfg)
+    if not (folder / "answer.json").exists():
+        if (folder / "usage.json").exists() or (folder / "jobs").exists():
+            raise RuntimeError(
+                "Unfinished trial, check local logs before spending again: "
+                + str(folder)
+            )
+        (harbor if side == "harbor" else original)(cfg, folder)
+    receipt = read(folder / "answer.json")
+    require(
+        receipt["config"] == cfg
+        and receipt["prompt_sha"] == sha(prompt(q, side).encode()),
+        "Stale receipt",
+    )
+    answer = receipt["answer"]
+    scores = evaluate(q, answer)
+    actual = verify_job(folder, q) if side == "harbor" else None
+    mat = scores["minus"]
+    parsed = answer is not None and (
+        len(answer) == shape(q) if isinstance(answer, list) else shape(q) == 1
+    )
+    # The pinned upstream evaluator can return NaN on an empty numeric array.
+    # Keep it missing in raw fields. An invalid submission receives zero in the pilot.
+    if mat is None and not parsed:
+        mat = 0.0
+    usage = receipt["usage"]
+
+    def tokens(k):
+        return (
+            sum(i[k] for i in usage) if all(i[k] is not None for i in usage) else None
+        )
+
+    row = dict(
+        id=folder.name,
+        stage=cfg["stage"],
+        repeat=cfg["repeat"],
+        q=q,
+        side=side,
+        protocol=cfg["protocol"],
+        primary=mat if side == "original" else actual,
+        upstream_raw=scores["original"],
+        upstream_minus=scores["minus"],
+        harbor_verifier=actual,
+        parsed=parsed,
+        prompt_sha=receipt["prompt_sha"],
+        tools=receipt["tools"],
+        calls=len(usage),
+        input_tokens=tokens("input_tokens"),
+        output_tokens=tokens("output_tokens"),
+        truncated=receipt["turn_limit"] or any(i["finish"] == "length" for i in usage),
+        elapsed_s=receipt["elapsed_s"],
+    )
+    save(folder / "row.json", row)
+    require(
+        mat is not None,
+        "Non-finite score for a numeric answer. Inspect this receipt before continuing.",
+    )
+    if side == "harbor":
+        require(
+            math.isclose(actual, mat, rel_tol=1e-8, abs_tol=1e-9),
+            "Same answer scored differently. Inspect row.json.",
+        )
+    return row
+
+
+def batch(stage, meta):
+    target = OUT / stage
+    rows = []
+    plan = list(schedule(stage))
+    for idx, (r, q, side) in enumerate(plan, 1):
+        cfg = dict(
+            stage=stage,
+            repeat=r,
+            q=q,
+            side=side,
+            protocol=meta["id"],
+            url=bridge.URL,
+            model=bridge.MODEL,
+        )
+        folder = target / f"r{r}-{q}-{side}"
+        print(f"{stage} {idx}/{len(plan)} {folder.name}", flush=True)
+        x = trial(cfg, folder)
+        rows.append(x)
+        print(
+            "  reward",
+            round(x["primary"], 6),
+            "tools",
+            x["tools"],
+            "calls",
+            x["calls"],
+            flush=True,
+        )
+    result = export(target, rows, stage, meta)
+    print(stage, result["primary"], "requests", result["requests"], flush=True)
+    if stage == "mock":
+        require(
+            all(
+                x["tools"] == 2
+                and x["calls"] == 3
+                and x["upstream_raw"] == 0
+                and x["primary"] > 0
+                for x in rows
+            ),
+            "Mock failed parser or tool checks",
+        )
+    if stage == "smoke":
+        require(
+            all(result["tool_trials"].values()),
+            "One side never used Python. Inspect smoke logs.",
+        )
+        require(
+            len(result["invalid_submissions"]) < len(rows), "All smoke outputs invalid"
+        )
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--stage", choices=["check", "mock", "smoke", "all"], default="check"
+    )
+    args = ap.parse_args()
+    os.umask(0o077)
+    os.chdir(BASE)
+    OUT.mkdir(exist_ok=True)
+    lock = (OUT / ".lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    prepare()
+    from checks import validate
+
+    validate()
+    if args.stage == "check":
+        return
+    for cmd in (
+        ["docker", "version"],
+        ["docker", "compose", "version"],
+        ["docker", "buildx", "version"],
+    ):
+        command(cmd, OUT, timeout=45)
+    live = args.stage in ("smoke", "all")
+    if live:
+        bridge.set_host(binding())
+        print("Locked provider:", bridge.URL, bridge.MODEL, flush=True)
+    elif (OUT / "binding.json").exists():
+        bridge.set_host(read(OUT / "binding.json")["host"])
+    meta = protocol()
+    if live:
+        p = OUT / "protocol.json"
+        if p.exists():
+            require(read(p) == meta, "Protocol changed. Keep previous runs separate.")
+        else:
+            save(p, meta)
+    # Always rerun free Docker tests before first paid work on a new endpoint or binary.
+    mockdir = OUT / "mock"
+    if mockdir.exists():
+        mockdir.rename(OUT / ("mock-archive-" + str(time.time_ns())))
+    batch("mock", meta)
+    if not live:
+        return
+    bridge.load_key()
+    batch("smoke", meta)
+    if args.stage == "all":
+        batch("full", meta)
+    print("Private pilot only. Results under", OUT)
+
+
+if __name__ == "__main__":
+    main()

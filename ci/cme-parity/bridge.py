@@ -1,0 +1,380 @@
+"""Host-side Qwen-Agent bridge for two independent Python/CSV runs."""
+
+import asyncio
+import base64
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import time
+
+os.environ["QWEN_AGENT_MAX_LLM_CALL_PER_RUN"] = "12"
+os.environ["HARBOR_TELEMETRY"] = "0"
+os.environ.pop("OPENAI_LOG", None)
+import httpx2 as httpx
+import openai
+from harbor.agents.base import BaseAgent
+from qwen_agent.agents import Assistant
+from qwen_agent.llm.oai import TextChatAtOAI
+from qwen_agent.tools import BaseTool
+from qwen_agent.tools.code_interpreter import CodeInterpreter
+from data import BASE, WORK, extract, prompt, read, require, save, sha
+
+HOSTS = {k: "https://api.chatanywhere." + k + "/v1" for k in ("org", "tech")}
+URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
+MODEL = "deepseek-v4.1-flash-1214"
+LIMIT = 12
+for name in ("openai", "httpx2", "httpcore2", "qwen_agent"):
+    logging.getLogger(name).setLevel(logging.ERROR)
+
+
+def load_key():
+    path = Path(os.environ["CME_KEY_FILE"]).resolve()
+    require(
+        path.is_file() and path.stat().st_size <= 512 and not path.is_relative_to(BASE),
+        "Need an external, single-key text file on the local machine",
+    )
+    try:
+        key = path.read_text(encoding="utf-8-sig").strip()
+    except UnicodeError:
+        raise ValueError("The key file must be UTF-8") from None
+    require(
+        re.fullmatch(r"sk-[a-zA-Z0-9._-]{12,}", key),
+        "Expected a single ChatAnywhere key line",
+    )
+    return key
+
+
+def kernel_command(params):
+    raw = (json.dumps(params) if isinstance(params, dict) else params).encode()
+    require(0 < len(raw) <= 60000, "Invalid tool request size")
+    return ["python", "-I", "/opt/cme/kernel.py", base64.b64encode(raw).decode()]
+
+
+def tool_reply(text):
+    r = json.loads(text)
+    require("error" not in r and isinstance(r.get("out"), str), "Kernel failure")
+    require(
+        "The code interpreter encountered an unexpected error." not in r["out"],
+        "Jupyter execution failed",
+    )
+    return r["out"]
+
+
+class Relay(BaseTool):
+    name = CodeInterpreter.name
+    description = CodeInterpreter.description
+    parameters = CodeInterpreter.parameters
+
+    def __init__(self, call):
+        super().__init__()
+        self.execute = call
+        self.trace = []
+        self.failed = False
+
+    def call(self, params, **kwargs):
+        try:
+            out = self.execute(kernel_command(params))
+            self.trace.append(dict(params=params, output=out))
+            return out
+        except Exception:
+            self.failed = True
+            raise RuntimeError("Sandbox RPC failed") from None
+
+
+def normalized(messages):
+    result = []
+    for m in messages:
+        msg = {
+            k: m[k] for k in ("role", "content", "tool_calls") if m.get(k) is not None
+        }
+        if msg["role"] == "tool":
+            msg["tool_call_id"] = (
+                m.get("id")
+                or m.get("tool_call_id")
+                or m.get("extra", {}).get("function_id")
+            )
+            require(msg["tool_call_id"], "Missing tool ID")
+        result.append(msg)
+    return result
+
+
+def fixture(req):
+    """In-memory HTTP stream. Only fixed, non-solution snippets are used."""
+    body = json.loads(req.content)
+    require(
+        str(req.url) == URL + "/chat/completions"
+        and body["model"] == MODEL
+        and body["thinking"]["type"] == "disabled",
+        "Bad endpoint",
+    )
+    require(
+        body["tools"][0]["function"]["name"] == "code_interpreter",
+        "Missing Python tool",
+    )
+    tools = [m for m in body["messages"] if m["role"] == "tool"]
+    n = len(tools)
+    if n:
+        require(
+            tools[-1]["tool_call_id"] == "call_" + str(n), "Tool call routing failed"
+        )
+        require(
+            ("CMECOUNT 2" if n == 1 else "REUSED 3") in tools[-1]["content"],
+            "File access or kernel state failed",
+        )
+    if n < 2:
+        code = [
+            'import glob\nfiles=glob.glob("*.csv")\nx=sum(bool(open(f,"rb").read(1)) for f in files)\nprint("CMECOUNT",x)',
+            'print("REUSED",x+1)',
+        ][n]
+        delta = {
+            "role": "assistant",
+            "tool_calls": [
+                dict(
+                    index=0,
+                    id="call_" + str(n + 1),
+                    type="function",
+                    function=dict(
+                        name="code_interpreter", arguments=json.dumps(dict(code=code))
+                    ),
+                )
+            ],
+        }
+    else:
+        delta = {"role": "assistant", "content": "[0.1, -0.2, -0.3]"}
+    base = dict(
+        id="chatcmpl-offline", model=MODEL, object="chat.completion.chunk", created=1
+    )
+    items = [
+        dict(base, choices=[dict(index=0, delta=delta, finish_reason=None)]),
+        dict(
+            base,
+            choices=[
+                dict(index=0, delta={}, finish_reason="tool_calls" if n < 2 else "stop")
+            ],
+        ),
+        dict(
+            base,
+            choices=[],
+            usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        ),
+    ]
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join("data: " + json.dumps(i) + "\n\n" for i in items)
+        + "data: [DONE]\n\n",
+    )
+
+
+def set_host(host):
+    global URL
+    URL = HOSTS[host]
+    os.environ["CME_HOST"] = host
+
+
+def infer(cfg, execute, outdir):
+    q, side = cfg["q"], cfg["side"]
+    mock = cfg["stage"] == "mock"
+    require(cfg["stage"] in ("mock", "smoke", "full"), "Invalid stage")
+    require(cfg["model"] == MODEL and cfg["url"] == URL, "Unrecognized destination")
+    key = "offline" if mock else load_key()
+    text = prompt(q, side)
+    relay = Relay(execute)
+    llm = TextChatAtOAI(
+        {
+            "model": MODEL,
+            "model_server": URL,
+            "api_key": "handled-by-transport",
+            "generate_cfg": {"use_raw_api": True, "max_retries": 0},
+        }
+    )
+    details = []
+    history = []
+    started = time.monotonic()
+
+    def guard(req):
+        require(
+            str(req.url) == URL + "/chat/completions" and req.method == "POST",
+            "Unexpected HTTP destination",
+        )
+
+    http = httpx.Client(
+        transport=httpx.MockTransport(fixture) if mock else None,
+        event_hooks={"request": [guard]},
+        trust_env=False,
+        follow_redirects=False,
+        timeout=180,
+    )
+    client = openai.OpenAI(
+        api_key=key, base_url=URL, timeout=180, max_retries=0, http_client=http
+    )
+
+    def stream(**kwargs):
+        require(not relay.failed, "Sandbox execution failed")
+        require(
+            len(details) < LIMIT and time.monotonic() - started < 850,
+            "Trial limit reached",
+        )
+        messages = normalized(kwargs["messages"])
+        history[:] = messages
+        item = {
+            "request_no": len(details) + 1,
+            "input_tokens": None,
+            "output_tokens": None,
+            "model": None,
+            "finish": None,
+        }
+        details.append(item)
+        save(outdir / "usage.json", details)
+        try:
+            with client.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                tools=kwargs["tools"],
+                stream=True,
+                stream_options={"include_usage": True},
+                temperature=0,
+                max_tokens=8192,
+                extra_body={"thinking": {"type": "disabled"}},
+            ) as response:
+                for chunk in response:
+                    if chunk.model:
+                        item["model"] = chunk.model
+                        require(
+                            chunk.model.lower() == MODEL,
+                            "Returned model ID differs from requested snapshot",
+                        )
+                    if chunk.usage is not None:
+                        item.update(
+                            input_tokens=chunk.usage.prompt_tokens,
+                            output_tokens=chunk.usage.completion_tokens,
+                        )
+                    if chunk.choices:
+                        require(
+                            not getattr(
+                                chunk.choices[0].delta, "reasoning_content", None
+                            ),
+                            "Reasoning stream received despite disabled thinking. Check provider compatibility.",
+                        )
+                    if chunk.choices and chunk.choices[0].finish_reason:
+                        item["finish"] = chunk.choices[0].finish_reason
+                    yield chunk
+                require(
+                    item["finish"] in ("stop", "tool_calls", "length")
+                    and item["model"],
+                    "Incomplete model stream",
+                )
+        except openai.APIStatusError as e:
+            raise RuntimeError(
+                f"ChatAnywhere HTTP {e.status_code}, automatic retries disabled"
+            ) from None
+        except openai.OpenAIError as e:
+            raise RuntimeError(
+                f"ChatAnywhere {type(e).__name__}, automatic retries disabled"
+            ) from None
+        finally:
+            save(outdir / "usage.json", details)
+
+    llm._chat_complete_create = stream
+    try:
+        agent = Assistant(llm=llm, function_list=[relay])
+        final = None
+        for response in agent.run([{"role": "user", "content": text}]):
+            if response:
+                final = response[-1]
+        require(not relay.failed, "Tool execution failed")
+        complete = bool(
+            final and final["role"] == "assistant" and not final.get("function_call")
+        )
+        turn_limit = len(details) == LIMIT and not complete
+        require(details and (complete or turn_limit), "No complete assistant reply")
+        output = final.get("content", "") if complete else ""
+        require(isinstance(output, str), "Unexpected assistant format")
+        receipt = dict(
+            config=cfg,
+            usage=details,
+            elapsed_s=round(time.monotonic() - started, 2),
+            prompt_sha=sha(text.encode()),
+            tools=len(relay.trace),
+            turn_limit=turn_limit,
+            text=output,
+            answer=extract(output, q),
+        )
+        trace = dict(messages=history, final=final, tool_trace=relay.trace)
+        require(
+            mock or key not in json.dumps([trace, receipt]), "Private data detected"
+        )
+        save(outdir / "trace.json", trace)
+        save(outdir / "answer.json", receipt)
+        return receipt
+    finally:
+        client.close()
+
+
+class ParityAgent(BaseAgent):
+    @staticmethod
+    def name():
+        return "cme-qwen"
+
+    def version(self):
+        return "0.0.34"
+
+    async def setup(self, environment):
+        pass
+
+    async def run(self, instruction, environment, context):
+        path = Path(os.environ["CME_CONFIG"])
+        cfg = read(path)
+        q = cfg["q"]
+        require(
+            cfg["side"] == "harbor"
+            and instruction.strip()
+            == (WORK / "harbor" / q / "instruction.md").read_text().strip(),
+            "Harbor instruction mismatch",
+        )
+        probe = await environment.exec(
+            'test -f /.dockerenv && test ! -e /var/run/docker.sock && test "$(ls /sys/class/net)" = lo && test -w /workspace && test -f /opt/cme/kernel.py',
+            user="10001",
+            cwd="/workspace",
+            timeout_sec=15,
+        )
+        require(probe.return_code == 0, "Docker isolation or write access check failed")
+        loop = asyncio.get_running_loop()
+
+        def execute(cmd):
+            future = asyncio.run_coroutine_threadsafe(
+                environment.exec(
+                    " ".join(cmd),
+                    cwd="/workspace",
+                    env={"HOME": "/home/analyst"},
+                    user="10001",
+                    timeout_sec=120,
+                ),
+                loop,
+            )
+            r = future.result(timeout=135)
+            require(r.return_code == 0, "Docker tool execution failed")
+            return tool_reply(r.stdout)
+
+        row = await asyncio.to_thread(infer, cfg, execute, path.parent)
+        # Remove possible stale outputs before sending the parsed value, never raw model text.
+        payload = base64.b64encode(
+            json.dumps(row["answer"], allow_nan=False).encode()
+        ).decode()
+        r = await environment.exec(
+            "rm -f /workspace/answer.json && printf '%s' "
+            + payload
+            + " | base64 -d > /workspace/answer.json",
+            user="10001",
+            cwd="/workspace",
+            timeout_sec=15,
+        )
+        require(r.return_code == 0, "Could not write submission")
+        for field, token in (
+            ("n_input_tokens", "input_tokens"),
+            ("n_output_tokens", "output_tokens"),
+        ):
+            if all(x[token] is not None for x in row["usage"]):
+                setattr(context, field, sum(x[token] for x in row["usage"]))
