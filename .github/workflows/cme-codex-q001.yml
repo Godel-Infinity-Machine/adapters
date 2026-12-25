@@ -1,4 +1,4 @@
-name: CME Q001 native Codex compatibility pair
+name: CME Q001 native Codex Harbor continuation
 on:
   push:
     branches: [cme-spectrumbench-codex-pilot]
@@ -10,7 +10,7 @@ jobs:
     if: >-
       github.repository == 'Godel-Infinity-Machine/adapters' &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Run one native Codex Q001 pair'
+      github.event.head_commit.message == 'Run one Harbor Q001 after verified request cap truncation'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -39,13 +39,13 @@ jobs:
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
           .venv/bin/python pilot.py prepare
-      - name: Exactly one Q001 original and Harbor attempt
+      - name: One Harbor Q001 continuation with higher fixed ceiling
         working-directory: ci/cme-codex
         env:
           CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
         run: |
           set -euo pipefail
-          .venv/bin/python pilot.py live
+          .venv/bin/python pilot.py live-harbor-only
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
         with:
