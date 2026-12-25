@@ -152,7 +152,21 @@ def prepare():
     # Original uses the pinned title, file paths, exemplars and numeric-only reply.
     # The Python submit function records the numerical result directly. No scraping or fallback.
     original = data.prompt(Q,"original")
-    (TASK / "instruction.md").write_text(original)
+    # Keep the complete pinned scientific question. Append the same interpreter
+    # delivery contract to both arms, so "print" has a single precise meaning.
+    contract=(
+        "\n\n## Python interpreter output (required)\n"
+        "Your final numerical output is graded directly from Python, not from chat. "
+        "To print the answer for the evaluator, you MUST execute the following in the Python process "
+        "that computes your final result, replacing result with your computed value:\n"
+        "from cme_final import submit\n"
+        "submit(result)\n"
+        +output_format(data.shape(Q))+
+        " This preinstalled function prints and submits your numerical answer exactly once. "
+        "Do not just print with print(), paste numbers into chat, or leave an unexecuted script. "
+        "After calling submit successfully, finish the turn immediately."
+    )
+    (TASK / "instruction.md").write_text(original+contract)
     data.require(all(data.hashed(TASK/"environment/data"/pathlib.Path(f).name)==data.M["files"][f]
                      for f in data.M["questions"][Q]["csv"]), "CSV mismatch")
     import ast
@@ -234,6 +248,7 @@ PY
               task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
+              question_sha=hashlib.sha256(original.encode()).hexdigest(),contract_sha=hashlib.sha256(contract.encode()).hexdigest(),
               shared_submission="Explicit numeric Python output via cme_final.submit, parsed by pinned extract_value. Chat-only score is diagnostic. No fallback."))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -383,7 +398,7 @@ def parse_events(path):
             except ValueError: continue
             if isinstance(event,dict): events.append(event)
     types=collections.Counter()
-    cmds=0; python_cmds=0; successful_cmds=0; final=None
+    references=0; invoke=0; failed_submit=0; import_errors=0; cmds=0; python_cmds=0; successful_cmds=0; final=None
     for e in events:
         if e.get("type")=="item.completed":
             item=e.get("item") or {}
@@ -391,6 +406,12 @@ def parse_events(path):
             if kind in ("command_execution","file_change","agent_message","reasoning","mcp_tool_call","web_search","todo_list"):
                 types[kind]+=1
             if kind=="command_execution":
+                invocation=str(item.get("command",""))
+                if "cme_final" in invocation: references+=1
+                if "submit(" in invocation:
+                    invoke+=1
+                    if item.get("exit_code")!=0: failed_submit+=1
+                if "ModuleNotFoundError" in str(item.get("aggregated_output","")): import_errors+=1
                 cmds+=1
                 if "python" in str(item.get("command","")).lower(): python_cmds+=1
                 if item.get("exit_code")==0: successful_cmds+=1
@@ -400,7 +421,8 @@ def parse_events(path):
     return dict(error_tags=sorted({t for t in tags if any(t in x for x in errors)}),turn_completed=any(e.get("type")=="turn.completed" for e in events),
                 error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
                 completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
-                successful_commands=successful_cmds),final
+                successful_commands=successful_cmds,submit_references=references,
+                submit_commands=invoke,failed_submit_commands=failed_submit,module_errors=import_errors),final
 
 def original(env):
     name="cme-codex-original"
