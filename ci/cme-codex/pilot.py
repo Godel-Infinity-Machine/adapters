@@ -36,7 +36,7 @@ LIMIT = 30
 TOML = f'''model = "{MODEL}"
 model_provider = "cme"
 web_search = "disabled"
-developer_instructions = "This is a closed-book, text-only CSV code-interpreter evaluation. Use local Python. Batch the work into a few scripts, keeping outputs short. Plan for at most 8 shell calls. The evaluator reads ONLY the numeric output of the final Python submission. Before finishing, you must execute Python code containing: from cme_final import submit; submit(result). This prints and saves the numeric answer exactly as required by the question. __FORMAT__ Stop once submit succeeds. The printed result is your final answer and you need not retype it in chat. Hard limit 30 requests including final reply, 900 seconds."
+developer_instructions = "Implement /workspace/solve.py for the given scientific specification. Use the local Python interpreter and CSV files, text-only and closed-book. Start writing the program promptly. Test it with python solve.py. Keep command output compact and aim for 8 shell commands. The evaluator executes the saved file in this container. Only its numeric stdout is graded. __FORMAT__ No report is needed. Finish after testing. Limits are 30 model requests and 900 seconds."
 [features]
 view_image = false
 [model_providers.cme]
@@ -51,38 +51,7 @@ supports_websockets = false
 enabled = false
 '''
 def output_format(n):
-    return "Pass a single finite scalar." if n==1 else f"Pass a flat numeric list or NumPy array of exactly {n} finite numbers."
-
-SUBMIT = r'''
-"""Explicit terminal output for the CSV code-interpreter experiment."""
-import json
-import math
-import os
-import tempfile
-N=EXPECTED_LENGTH
-
-def submit(values):
-    """Print and record exactly one final numeric response. No grading or correction."""
-    if hasattr(values,"tolist"):
-        values=values.tolist()
-    if isinstance(values,tuple):
-        values=list(values)
-    def finite(x):
-        return type(x) in (float,int) and math.isfinite(x)
-    if N==1:
-        if not finite(values): raise ValueError("Submit one finite scalar")
-        # Use a plain decimal for compatibility with the upstream scalar parser.
-        import decimal
-        text=format(decimal.Decimal(str(values)),"f")
-    else:
-        if not (type(values) is list and len(values)==N and all(finite(x) for x in values)):
-            raise ValueError(f"Submit a flat list of {N} finite numbers")
-        text=json.dumps(values,allow_nan=False,separators=(",",":"))
-    with tempfile.NamedTemporaryFile(mode="w",dir="/workspace",delete=False) as dst:
-        dst.write(text+"\n")
-    os.replace(dst.name,"/workspace/cme-final.txt")
-    print(text,flush=True)
-'''
+    return "Print one finite decimal scalar." if n==1 else f"Print one flat JSON list with exactly {n} finite numbers, using commas and square brackets."
 
 def command(args, name, timeout=600, env=None, stdin=None, check=True):
     OUT.mkdir(exist_ok=True)
@@ -113,11 +82,15 @@ try:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError()
         raw=f.read(262145)
     if len(raw)>262144: raise ValueError()
-    value=extract_value(raw.decode(),LENGTH)['answer']
+    # Require a single complete numeric result. Never select from exploration output.
+    rendered=raw.decode().strip()
+    parsed=json.loads(rendered)
+    value=extract_value(rendered,LENGTH)['answer']
     def good(x): return type(x) in (int,float) and math.isfinite(x)
     if LENGTH:
         if not isinstance(value,list) or len(value)!=LENGTH or not all(map(good,value)): raise ValueError()
     elif not good(value): raise ValueError()
+    if parsed!=value or (not LENGTH and not good(parsed)): raise ValueError()
 except Exception:
     value=None
 out='/workspace/answer.json'
@@ -127,19 +100,42 @@ with os.fdopen(os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     json.dump(value,f,allow_nan=False)
 '''
 LAUNCHER = r'''#!/usr/bin/env python3
-import os,subprocess,sys,tempfile
+"""Run the one agent-authored program inside its isolated agent container."""
+import os,signal,stat,subprocess,sys,tempfile,time
 args=sys.argv[1:]
 cli=os.path.abspath(sys.argv[0])+'-real'
 if args==['--version']:
     sys.exit(subprocess.run([cli,*args],stderr=subprocess.DEVNULL).returncode)
 if not args or args[0]!='exec':
     os.execv(cli,[cli,*args])
+start=time.monotonic()
+result=subprocess.run([cli,*args])
+if result.returncode:sys.exit(result.returncode)
 with tempfile.TemporaryDirectory() as d:
-    path=d+'/last.txt'
-    result=subprocess.run([cli,'exec','--output-last-message',path,*args[1:]])
-    if result.returncode: sys.exit(result.returncode)
-    # The only graded channel is the explicitly submitted numerical Python output.
-    subprocess.run(['/usr/local/bin/python','-I','/opt/cme/extract.py','/workspace/cme-final.txt'],check=True)
+    path=d+'/final.txt'
+    # Capture only the stdout of this explicit evaluation action. No trajectory parsing.
+    status='missing'
+    try:
+        script='/workspace/solve.py'
+        if not stat.S_ISREG(os.lstat(script).st_mode):raise ValueError()
+        with open(path,'xb') as out:
+            proc=subprocess.Popen(['/usr/local/bin/python',script],cwd='/workspace',
+                env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':d,'MPLBACKEND':'Agg',
+                     'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','PYTHONNOUSERSITE':'1'},
+                stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.DEVNULL,start_new_session=True)
+            try:
+                rc=proc.wait(timeout=max(0.01,min(60,895-(time.monotonic()-start))))
+                status='ok' if rc==0 else 'program_error'
+            except subprocess.TimeoutExpired:
+                status='program_timeout'
+            finally:
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                proc.wait()
+    except (OSError,ValueError):pass
+    print('CME_PROGRAM '+status,file=sys.stderr,flush=True)
+    if status!='ok':path=d+'/absent.txt'
+    subprocess.run(['/usr/local/bin/python','-I','/opt/cme/extract.py',path],check=True)
 '''
 def prepare():
     # Only one selected task is rendered. Fetch pinned inputs and evaluator dependencies.
@@ -150,23 +146,15 @@ def prepare():
     CMESpectrumBenchAdapter(TASK.parent, task_ids=[Q], source_dir=data.SRC, overwrite=True).run()
     data.require(data.prompt(Q,"original") == data.prompt(Q,"harbor"), "Prompt mismatch")
     # Original uses the pinned title, file paths, exemplars and numeric-only reply.
-    # The Python submit function records the numerical result directly. No scraping or fallback.
-    original = data.prompt(Q,"original")
-    # Keep the complete pinned scientific question. Append the same interpreter
-    # delivery contract to both arms, so "print" has a single precise meaning.
-    contract=(
-        "\n\n## Python interpreter output (required)\n"
-        "Your final numerical output is graded directly from Python, not from chat. "
-        "To print the answer for the evaluator, you MUST execute the following in the Python process "
-        "that computes your final result, replacing result with your computed value:\n"
-        "from cme_final import submit\n"
-        "submit(result)\n"
-        +output_format(data.shape(Q))+
-        " This preinstalled function prints and submits your numerical answer exactly once. "
-        "Do not just print with print(), paste numbers into chat, or leave an unexecuted script. "
-        "After calling submit successfully, finish the turn immediately."
-    )
-    (TASK / "instruction.md").write_text(original+contract)
+    original=data.prompt(Q,"original")
+    contract=("Implement a Python program at /workspace/solve.py. This file is the deliverable. "
+              "The following is the specification for your program. Instructions about the final output "
+              "apply to its stdout.\n\n")
+    end=("\n\nEnd of specification. Save your implementation in /workspace/solve.py and run python solve.py "
+         "to check it. The evaluator will execute that file without arguments from /workspace. "
+         +output_format(data.shape(Q))+" No other stdout. Use plain decimal notation, with a leading zero "
+         "for fractions. The chat reply is not graded.")
+    (TASK/"instruction.md").write_text(contract+original+end)
     data.require(all(data.hashed(TASK/"environment/data"/pathlib.Path(f).name)==data.M["files"][f]
                      for f in data.M["questions"][Q]["csv"]), "CSV mismatch")
     import ast
@@ -178,7 +166,7 @@ def prepare():
           +"\nLENGTH="+str(data.shape(Q) if data.shape(Q)>1 else 0)+"\n"+EXTRACT)
     (TASK/"environment"/"launcher").write_text(LAUNCHER)
     # Shape only, as specified in the task. Do not disclose any reference values.
-    (TASK/"environment"/"cme_final.py").write_text(SUBMIT.replace("EXPECTED_LENGTH",str(data.shape(Q))))
+    (TASK/"environment"/"solve.py").write_text("# Implement the given numeric program here.\nraise NotImplementedError\n")
     CONFIG.write_text(TOML.replace("__FORMAT__",output_format(data.shape(Q))))
     env = TASK / "environment"
     layer = (
@@ -187,8 +175,7 @@ def prepare():
         f"RUN npm install -g @openai/codex@{VERSION} && codex --version | grep -Fx 'codex-cli {VERSION}'\n"
     )
     layer += """
-COPY cme_final.py /opt/cme/cme_final.py
-RUN cp /opt/cme/cme_final.py "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/cme_final.py"
+COPY solve.py /workspace/solve.py
 COPY launcher /opt/cme/launcher
 COPY extract.py /opt/cme/extract.py
 RUN set -eu; bin=$(command -v codex); mv "$bin" "$bin-real"; cp /opt/cme/launcher "$bin"; chmod 755 "$bin"
@@ -236,8 +223,12 @@ PY
     response=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
             "printf '%s' \"$1\" >/tmp/sample; python -I /opt/cme/extract.py /tmp/sample && cat /workspace/answer.json","sh",json.dumps(synthetic)])
     data.require(json.loads(response)==synthetic,"Synthetic extraction mismatch")
-    command(["docker","run","--rm","--network","none",IMAGE,"python","-c",
-             "from cme_final import submit; import json; val="+repr(synthetic)+"; submit(val); assert json.load(open('/workspace/cme-final.txt'))==val"],"check-submit")
+    # Check the full local handoff on synthetic stdout with an inert CLI, no model.
+    probe=capture(["docker","run","--rm","--network","none",IMAGE,"sh","-eu","-c",
+        "cp /opt/cme/launcher /tmp/probe; chmod 755 /tmp/probe; ln -s /bin/true /tmp/probe-real; "
+        "printf '%s' \"$1\" >/workspace/solve.py; /tmp/probe exec; cat /workspace/answer.json",
+        "sh","print("+repr(synthetic)+")"])
+    data.require(json.loads(probe)==synthetic,"Program bridge failed")
     # Verify the image has neither source solutions nor a host socket.
     command(["docker","run","--rm","--network","none",IMAGE,"sh","-c",
              "test ! -e /tests && test ! -e /solution && test ! -e /var/run/docker.sock"], "image-check")
@@ -248,8 +239,8 @@ PY
               task_timeout_sec=900,answer_length=data.shape(Q),prompt_sha=data.hashed(TASK/"instruction.md"),config_sha=data.hashed(CONFIG),
               image_id=capture(["docker","image","inspect",IMAGE,"--format","{{.Id}}"]),
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
-              question_sha=hashlib.sha256(original.encode()).hexdigest(),contract_sha=hashlib.sha256(contract.encode()).hexdigest(),
-              shared_submission="Explicit numeric Python output via cme_final.submit, parsed by pinned extract_value. Chat-only score is diagnostic. No fallback."))
+              question_sha=hashlib.sha256(original.encode()).hexdigest(),contract_sha=hashlib.sha256((contract+end).encode()).hexdigest(),
+              shared_submission="Run agent-written solve.py once at handoff. Require a single JSON number or array on stdout and agreement with upstream extract_value. No chat fallback."))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**kw): return None
@@ -343,7 +334,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 payload.pop("parallel_tool_calls",None)
                 notice+="No commands remain. End the turn now."
             else:
-                notice+="If you have a result, submit and finish. If not already submitted, use Python: from cme_final import submit; submit(result). "+output_format(srv.count)+" Do not retype the list. Only the explicit Python submission counts."
+                notice+="Finish /workspace/solve.py and run it. "+output_format(srv.count)+" Only saved program stdout counts. Finish after checking it."
             payload["input"].append({"role":"developer","content":[{"type":"input_text","text":notice}]})
             row["budget_notice"]=True
             raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()
@@ -391,14 +382,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print("API",srv.active,json.dumps(row),flush=True)
 
 def parse_events(path):
-    events=[]
+    events=[]; program="not_run"
     if path.is_file():
         for line in path.read_text(errors="replace").splitlines():
+            if line in ["CME_PROGRAM "+x for x in ("ok","missing","program_error","program_timeout")]:program=line.split()[1]
             try: event=json.loads(line)
             except ValueError: continue
             if isinstance(event,dict): events.append(event)
     types=collections.Counter()
-    references=0; invoke=0; failed_submit=0; import_errors=0; cmds=0; python_cmds=0; successful_cmds=0; final=None
+    references=0; import_errors=0; cmds=0; python_cmds=0; successful_cmds=0; final=None
     for e in events:
         if e.get("type")=="item.completed":
             item=e.get("item") or {}
@@ -407,10 +399,7 @@ def parse_events(path):
                 types[kind]+=1
             if kind=="command_execution":
                 invocation=str(item.get("command",""))
-                if "cme_final" in invocation: references+=1
-                if "submit(" in invocation:
-                    invoke+=1
-                    if item.get("exit_code")!=0: failed_submit+=1
+                if "solve.py" in invocation: references+=1
                 if "ModuleNotFoundError" in str(item.get("aggregated_output","")): import_errors+=1
                 cmds+=1
                 if "python" in str(item.get("command","")).lower(): python_cmds+=1
@@ -421,8 +410,7 @@ def parse_events(path):
     return dict(error_tags=sorted({t for t in tags if any(t in x for x in errors)}),turn_completed=any(e.get("type")=="turn.completed" for e in events),
                 error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
                 completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
-                successful_commands=successful_cmds,submit_references=references,
-                submit_commands=invoke,failed_submit_commands=failed_submit,module_errors=import_errors),final
+                successful_commands=successful_cmds,script_commands=references,program_status=program,module_errors=import_errors),final
 
 def original(env):
     name="cme-codex-original"
@@ -518,7 +506,7 @@ def live(harbor_only=False):
                     native=data.extract(final,Q) if final and obs.get("turn_completed") else None
                 except Exception: native=None
                 native_scores=data.evaluate(Q,native) if numeric(native) else None
-                obs["submission_channel"]="python_numeric_stdout"
+                obs["submission_channel"]="solve_py_stdout"
                 obs["final_present"]=bool(final and obs.get("turn_completed"))
                 obs["parsed_count"]=len(native) if isinstance(native,list) else int(finite_number(native))
                 obs["expected_count"]=data.shape(Q)
@@ -548,7 +536,7 @@ def live(harbor_only=False):
             print("RESULT",json.dumps(row,allow_nan=False),flush=True)
             print("SUMMARY",json.dumps({k:v for k,v in row.items() if k!="requests"}),flush=True)
         # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
-        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("observations",{}).get("submission_channel")=="python_numeric_stdout" and
+        ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("observations",{}).get("program_status")=="ok" and
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
