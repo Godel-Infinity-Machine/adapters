@@ -110,22 +110,31 @@ def numeric(v):
     return finite_number(v) if n == 1 else (type(v) is list and len(v) == n and all(finite_number(x) for x in v))
 
 EXTRACT = r'''
+diagnostic="absent"
 try:
     with os.fdopen(os.open(sys.argv[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError()
         raw=f.read(262145)
     if len(raw)>262144: raise ValueError()
-    # Require a single complete numeric result. Never select from exploration output.
+    # Follow server/query.py exactly on the explicit final program stdout.
+    # JSON formatting is only a diagnostic. No tool history or chat fallback.
     rendered=raw.decode().strip()
-    parsed=json.loads(rendered)
+    diagnostic="unparseable" if rendered else "empty"
     value=extract_value(rendered,LENGTH)['answer']
     def good(x): return type(x) in (int,float) and math.isfinite(x)
     if LENGTH:
         if not isinstance(value,list) or len(value)!=LENGTH or not all(map(good,value)): raise ValueError()
     elif not good(value): raise ValueError()
-    if parsed!=value or (not LENGTH and not good(parsed)): raise ValueError()
+    try:
+        parsed=json.loads(rendered)
+        diagnostic="strict" if parsed==value and (LENGTH or good(parsed)) else "json_differs"
+    except ValueError:
+        diagnostic="upstream_only"
+    if not LENGTH and len(re.findall(r'-?\d+(?:\.\d+)?',rendered))!=1:
+        diagnostic="multiple_scalar_tokens"
 except Exception:
     value=None
+print("CME_FORMAT "+diagnostic,file=sys.stderr,flush=True)
 out='/workspace/answer.json'
 try: os.unlink(out)
 except FileNotFoundError: pass
@@ -278,7 +287,7 @@ PY
               upstream=data.REV,adapter=data.PR,scope="compatibility only",
               interpreter_sha=data.hashed(TASK/"environment"/"interpreter.md"),scaffold_sha=data.hashed(TASK/"environment"/"solve.py"),
               question_sha=hashlib.sha256(original.encode()).hexdigest(),contract_sha=hashlib.sha256((contract+end).encode()).hexdigest(),
-              shared_submission="Run agent-written solve.py once at handoff. Require a single JSON number or array on stdout and agreement with upstream extract_value. No chat fallback."))
+              shared_submission="Run agent-written solve.py once at handoff. Use pinned extract_value directly on final program stdout and separately flag strict JSON, conflicting or ambiguous formatting. No chat fallback."))
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**kw): return None
@@ -345,7 +354,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Compare the first wire requests, retaining no model or prompt text in logs.
             entries=[x for x in payload.get("input",[]) if isinstance(x,dict)]
             texts=[x.get("text","") for it in entries if it.get("role")=="user" for x in it.get("content",[]) if isinstance(x,dict)]
-            sides={"interpreter_role":INTERPRETER.strip() in (payload.get("instructions") or ""),"prompt_present":any(srv.prompt.strip() in t for t in texts),
+            sides={"interpreter_role":any(INTERPRETER.strip() in t for t in [(payload.get("instructions") or "")]+[c.get("text","") for e in entries if e.get("role") in ("developer","system") for c in e.get("content",[]) if isinstance(c,dict)]),"prompt_present":any(srv.prompt.strip() in t for t in texts),
                    "exact_user":any(srv.prompt.strip()==t.strip() for t in texts)}
             for name,v in [("tools",payload.get("tools")),("instructions",payload.get("instructions")),
                            ("model",payload.get("model")),("user",texts),("reasoning",payload.get("reasoning")),
@@ -427,9 +436,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print("API",side,json.dumps(row),flush=True)
 
 def parse_events(path):
-    events=[]; program="not_run"
+    events=[]; program="not_run"; fmt="unknown"
     if path.is_file():
         for line in path.read_text(errors="replace").splitlines():
+            if line in ["CME_FORMAT "+x for x in ("absent","unparseable","empty","strict","json_differs","upstream_only","multiple_scalar_tokens")]:fmt=line.split()[1]
             if line in ["CME_PROGRAM "+x for x in ("ok","missing","not_implemented","program_error","program_timeout")]:program=line.split()[1]
             try: event=json.loads(line)
             except ValueError: continue
@@ -455,7 +465,7 @@ def parse_events(path):
     return dict(error_tags=sorted({t for t in tags if any(t in x for x in errors)}),turn_completed=any(e.get("type")=="turn.completed" for e in events),
                 error_events=sum(e.get("type") in ("error","turn.failed") for e in events),
                 completed_item_types=dict(types),command_calls=cmds,python_commands=python_cmds,
-                successful_commands=successful_cmds,script_commands=references,program_status=program,module_errors=import_errors),final
+                successful_commands=successful_cmds,script_commands=references,program_status=program,output_format=fmt,module_errors=import_errors),final
 
 def original(env):
     name="cme-codex-original"
@@ -585,6 +595,7 @@ def live(harbor_only=False):
             print("SUMMARY",json.dumps({k:v for k,v in row.items() if k!="requests"}),flush=True)
         # Explicit failure if a side did not finish a native Codex turn with tool call and valid answer.
         ok=all(r.get("exit_code")==0 and r.get("submission_valid") and r.get("observations",{}).get("program_status")=="ok" and
+               r.get("observations",{}).get("output_format") in ("strict","upstream_only") and
                r.get("observations",{}).get("turn_completed") and
                r.get("observations",{}).get("command_calls",0)>0 and
                r.get("requests") and all(x["completed"] for x in r["requests"]) for r in reports)
