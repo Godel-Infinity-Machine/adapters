@@ -1,4 +1,4 @@
-name: CME Codex CSV csv8
+name: CME Codex CSV csv8b
 on:
   push:
     branches: [cme-spectrumbench-codex-pilot]
@@ -10,12 +10,12 @@ jobs:
     if: >-
       github.repository == 'Godel-Infinity-Machine/adapters' &&
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'Check upstream CSV convention csv8'
+      github.event.head_commit.message == 'Check upstream CSV convention csv8b'
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        question: ["q037","q190"]
+        question: ["q012","q126"]
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-codex/receipts/protocol.json') != ''
         with:
-          name: cme-codex-csv8-${{ matrix.question }}-metrics
+          name: cme-codex-csv8b-${{ matrix.question }}-metrics
           path: |
             ci/cme-codex/receipts/protocol.json
             ci/cme-codex/receipts/summary.json
