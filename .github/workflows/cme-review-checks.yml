@@ -1,0 +1,42 @@
+name: CME review source audit
+on:
+  push:
+    branches: [cme-spectrumbench-review-checks]
+    paths: ['.github/workflows/cme-review-checks.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Identify source and upstream scoring conventions
+        run: |
+          set -euo pipefail
+          git rev-parse 'd1d0ab6f2097f58c1506f560b2c676a4060a1511^{tree}'
+          git rev-parse 'HEAD^{tree}'
+          git ls-tree -r d1d0ab6f2097f58c1506f560b2c676a4060a1511 -- src/cme-spectrumbench | grep -E '\.sh$'
+          python scripts/validate_adapter.py --help | head -40
+          base=https://huggingface.co/datasets/jingene/CMESpectrumBench/resolve/93bfc26f6e84f16869fbab9a85aa8a75604cf994
+          for f in client/eval.py client/init.py server/query.py; do
+            curl -fsSL --max-time 60 "$base/$f" -o "$RUNNER_TEMP/${f##*/}"
+          done
+          cd "$RUNNER_TEMP"
+          sha256sum eval.py init.py query.py
+          grep -nE 'isdigit|def get_response_arrays|def get_response_floats' eval.py
+          grep -nEi 'from qwen_agent|import qwen_agent|code_interpreter' query.py | head -15
+          if curl -fsSL --max-time 50 https://arxiv.org/pdf/2610.24304 -o paper.pdf; then
+            if ! command -v pdftotext >/dev/null; then sudo apt-get update -qq && sudo apt-get install -qq poppler-utils; fi
+            pdftotext paper.pdf paper.txt
+            sha256sum paper.pdf
+            python - <<'PY'
+          import re
+          text = ' '.join(open('paper.txt').read().split())
+          for word in ('CME-SpectrumBench', '190', 'Lorentzian', 'Qwen-Agent', 'Python', 'code execution', 'CSV', 'NaN', 'ARPES', 'RIXS', 'simulated', 'mean score', 'tolerance'):
+              print(word, 'count:', len(re.findall(re.escape(word), text, flags=re.I)))
+          PY
+          fi
