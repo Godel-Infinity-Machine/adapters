@@ -27,6 +27,13 @@ def score(answer, values, sigma, scale):
         answer = [answer]
     if not isinstance(answer, list) or len(answer) != len(values):
         return 0.0
+    if len(values) > 1:
+        # Upstream extract_value converts NaN to null in arrays, then
+        # get_response_arrays scores null as zero without dropping positions.
+        answer = [
+            0.0 if v is None or (isinstance(v, float) and math.isnan(v)) else v
+            for v in answer
+        ]
     if not all(type(v) in (int, float) and math.isfinite(v) for v in answer):
         return 0.0
     predicted = [v / scale for v in answer]

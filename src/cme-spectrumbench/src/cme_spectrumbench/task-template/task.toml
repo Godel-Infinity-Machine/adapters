@@ -1,4 +1,5 @@
 schema_version = "1.0"
+artifacts = ["/workspace/answer.json"]
 
 [task]
 name = "cme-spectrumbench/{task_id}"
@@ -19,10 +20,12 @@ group = "{group}"
 dataset_revision = "{revision}"
 
 [verifier]
+environment_mode = "separate"
 timeout_sec = 60.0
 
 [agent]
 timeout_sec = 900.0
 
 [environment]
+network_mode = "no-network"
 build_timeout_sec = 600.0

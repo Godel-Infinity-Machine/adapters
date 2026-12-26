@@ -13,7 +13,7 @@
           "upstream-code-interpreter@93bfc26"
         ],
         "adaptable": true,
-        "notes": "Python tool use, tabular data, default resolution and example settings. One task per question."
+        "notes": "Python tool use, tabular data, default resolution and example settings. The version identifies the upstream server/query.py revision, not the Qwen-Agent package."
       }
     ],
     "harbor_adapter": [
@@ -29,7 +29,7 @@
         "parity_matching_agents": [],
         "parity_unmatching_agents": [],
         "parity_costs": "$1.34",
-        "notes": "Proposed 19-task split. Estimated peak API cost for 114 trials plus 10 smoke trials, excluding infrastructure. Parity not run."
+        "notes": "Proposed 19-task split. Estimated peak API cost for 114 trials plus 10 smoke trials, excluding infrastructure. Formal parity pending approval."
       }
     ]
   }

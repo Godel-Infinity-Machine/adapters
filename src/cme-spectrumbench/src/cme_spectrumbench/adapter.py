@@ -33,7 +33,7 @@ def download(cache: Path, name: str) -> None:
                 tmp.write(data)
             Path(tmp.name).replace(target)
             return
-        except OSError:
+        except (OSError, ValueError):
             if attempt == 3:
                 raise
             time.sleep(2**attempt)
@@ -67,7 +67,9 @@ def render(question: Question, source: Path, dest: Path) -> None:
     )
     instruction.write_text(
         instruction.read_text(encoding="utf-8").format(
-            prompt=prompt, shape=shape, count=len(question.csv_files)
+            prompt=prompt,
+            shape=shape,
+            files=", ".join(f"`{Path(name).name}`" for name in question.csv_files),
         ),
         encoding="utf-8",
     )
@@ -118,12 +120,17 @@ class CMESpectrumBenchAdapter:
             for q in selected
             if self.overwrite or not (self.output_dir / q.task_id).exists()
         ]
+        files = sorted({f for q in tasks for f in q.files()})
         source = self.source_dir
         if source is None:
             source = Path.home() / ".cache" / "cme-spectrumbench" / REVISION
-            files = sorted({f for q in tasks for f in q.files()})
             with ThreadPoolExecutor(max_workers=6) as pool:
                 list(pool.map(partial(download, source), files))
+        # Check the whole selection before publishing or overwriting any tasks.
+        for name in files:
+            path = source / name
+            if not path.is_file() or not path.stat().st_size:
+                raise FileNotFoundError(f"Missing or empty source file: {path}")
         self.output_dir.mkdir(parents=True, exist_ok=True)
         for q in tasks:
             dest = self.output_dir / q.task_id

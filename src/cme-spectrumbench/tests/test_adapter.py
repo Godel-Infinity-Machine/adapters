@@ -67,6 +67,18 @@ class CatalogTests(unittest.TestCase):
             self.assertAlmostEqual(sigma, 0.25 * ((0.005 / 2) ** 2 + 0.003 / 16) ** 0.5)
             self.assertEqual(scale, 0.1)
 
+    def test_incomplete_source_does_not_publish_partial_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in Question(1).files():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("1")
+            dest = root / "tasks"
+            with self.assertRaisesRegex(FileNotFoundError, "Missing or empty"):
+                CMESpectrumBenchAdapter(dest, limit=2, source_dir=root).run()
+            self.assertFalse(dest.exists())
+
     def test_generate_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "source"
@@ -83,11 +95,16 @@ class CatalogTests(unittest.TestCase):
             )
             adapter.run()
             task = dest / q.task_id
-            self.assertEqual(
-                tomllib.loads((task / "task.toml").read_text())["task"]["name"],
-                "cme-spectrumbench/q126",
-            )
-            self.assertIn("Return 3 values.", (task / "instruction.md").read_text())
+            config = tomllib.loads((task / "task.toml").read_text())
+            self.assertEqual(config["task"]["name"], "cme-spectrumbench/q126")
+            self.assertEqual(config["environment"]["network_mode"], "no-network")
+            self.assertEqual(config["verifier"]["environment_mode"], "separate")
+            self.assertEqual(config["artifacts"], ["/workspace/answer.json"])
+            instruction = (task / "instruction.md").read_text()
+            self.assertIn("Return 3 values.", instruction)
+            for name in q.csv_files:
+                self.assertIn(f"`{Path(name).name}`", instruction)
+            self.assertNotIn(q.solution, instruction)
             self.assertEqual(
                 {p.name for p in (task / "environment").rglob("*") if p.is_file()},
                 {"Dockerfile", *(Path(p).name for p in q.csv_files)},
@@ -110,6 +127,32 @@ class CatalogTests(unittest.TestCase):
 
 
 class VerifierTests(unittest.TestCase):
+    def test_signed_scientific_json(self):
+        reference = {"values": [-0.7, 0.2, -1e-5], "scale": 1, "sigma": 0.01}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "answer.json"
+            path.write_text("[2E-1, -1e-05, -0.7]")
+            self.assertEqual(evaluate(path, reference), 1.0)
+
+    def test_missing_band_positions(self):
+        # B4 has 60 missing entries. All 100 positions count in the mean.
+        values = [0.0] * 20 + [25.0] * 40 + [0.0] * 40
+        reference = {"values": values, "scale": 1000, "sigma": 0.005}
+        all_zero = 0.6 + 0.4 / (1 + (25 / 0.005) ** 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "answer.json"
+            for missing in (0, None, float("nan")):
+                answer = [missing] * 20 + [25000] * 40 + [missing] * 40
+                path.write_text(json.dumps(answer))
+                self.assertEqual(evaluate(path, reference), 1.0)
+                path.write_text(json.dumps([missing] * 100))
+                self.assertAlmostEqual(evaluate(path, reference), all_zero, places=12)
+
+    def test_invalid_array_entries(self):
+        for bad in (True, "NaN", [0], float("inf"), float("-inf")):
+            self.assertEqual(score([bad, 1], [0, 1], 0.01, 1), 0.0)
+        self.assertEqual(score([None], [0, 1], 0.01, 1), 0.0)
+
     def test_units_and_continuous_reward(self):
         self.assertEqual(score(12, [0.012], 0.003, 1000), 1.0)
         self.assertAlmostEqual(score(15, [0.012], 0.003, 1000), 0.5)
