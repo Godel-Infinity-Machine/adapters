@@ -1,0 +1,68 @@
+{
+  "id": 52581088371,
+  "html_url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371",
+  "head_sha": "fd0eea1ab90ca10af7f3ddeb6ea523305b5567dd",
+  "adapter": {
+    "url": "https://github.com/harbor-index/adapters/pull/151",
+    "number": 151,
+    "head_repo_full_name": "Godel-Infinity-Machine/adapters",
+    "head": "cme-spectrumbench-adapter",
+    "head_sha": "e0af83a0c85763fc6688778ad60d28bdb3f29365"
+  },
+  "artifacts": [
+    {
+      "id": 18172685028,
+      "name": "cme-part-3",
+      "size_in_bytes": 437955,
+      "digest": "sha256:79fc99bd46d8f9903c8bb22428b7011a83daba3b6c78a62c4ceeabb5a1de13a0",
+      "created_at": "2026-12-29T18:19:09Z",
+      "expires_at": "2027-01-28T18:19:08Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18172685028"
+    },
+    {
+      "id": 18172615380,
+      "name": "cme-docker-summary",
+      "size_in_bytes": 11802,
+      "digest": "sha256:97d6a2312d2b70ca742da3e7c94b36d34a709bffbcc9b125270762f026911745",
+      "created_at": "2026-12-29T18:20:38Z",
+      "expires_at": "2027-01-28T18:20:37Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18172615380"
+    },
+    {
+      "id": 18171616155,
+      "name": "cme-part-2",
+      "size_in_bytes": 437992,
+      "digest": "sha256:19471221d04dbc56f364506479ee894dbebe30f6f35b0a44208da98d2f974296",
+      "created_at": "2026-12-29T18:20:27Z",
+      "expires_at": "2027-01-28T18:20:25Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18171616155"
+    },
+    {
+      "id": 18171322997,
+      "name": "cme-part-0",
+      "size_in_bytes": 447191,
+      "digest": "sha256:74d756ae8d0832a630c07530146dfab01128e9488b26dba59e89b8146ee8d8fc",
+      "created_at": "2026-12-29T18:19:31Z",
+      "expires_at": "2027-01-28T18:19:30Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18171322997"
+    },
+    {
+      "id": 18171118760,
+      "name": "cme-part-1",
+      "size_in_bytes": 447255,
+      "digest": "sha256:82061739d1af41cdb1d1c5c90f316586638fc7035adc5087764f6695a5f32fa9",
+      "created_at": "2026-12-29T18:19:31Z",
+      "expires_at": "2027-01-28T18:19:29Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18171118760"
+    },
+    {
+      "id": 18170037074,
+      "name": "cme-smoke",
+      "size_in_bytes": 54800,
+      "digest": "sha256:fcd8d7dbe1cc94ddf2f3b39417a2ea5814cdb96ae5aca6ab886657ca1b14210b",
+      "created_at": "2026-12-29T18:05:13Z",
+      "expires_at": "2027-01-28T18:05:11Z",
+      "url": "https://github.com/Godel-Infinity-Machine/adapters/actions/runs/52581088371/artifacts/18170037074"
+    }
+  ]
+}

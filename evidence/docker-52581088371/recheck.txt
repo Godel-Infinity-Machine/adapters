@@ -1,0 +1,12 @@
+CME-SpectrumBench   PR #151   GitHub Actions run 52581088371
+Adapter e0af83a0c85763fc6688778ad60d28bdb3f29365   CI fd0eea1a
+Harbor 0.31.0   Docker 28.0.4   Offline verification of GitHub archives
+12 unit tests passed. Preflight passed on 5 tasks per agent, counted separately.
+
+Control      Completed    Mean reward    Errors    Retries    Separate verifier
+Oracle       190/190        1.000          0          0              190/190
+NOP          190/190        0.000          0          0              190/190
+
+Oracle pass rate 100.0%. All 190 answer files matched the reference bytes.
+All 190 NOP trials had no answer file and received zero reward.
+PASS   6 archive digests, 380 trial rewards and both CI summary files verified.
