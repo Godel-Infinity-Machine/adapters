@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REVISION = "d1d0ab6f2097f58c1506f560b2c676a4060a1511"
+REVISION = "e0af83a0c85763fc6688778ad60d28bdb3f29365"
 ALL = [f"q{i:03d}" for i in range(1, 191)]
 SPLITS = {"smoke": ["q001", "q012", "q037", "q126", "q190"]}
 SPLITS.update({f"part-{i}": ALL[i::4] for i in range(4)})
