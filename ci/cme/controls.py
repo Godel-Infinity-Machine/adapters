@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REVISION = "e0af83a0c85763fc6688778ad60d28bdb3f29365"
@@ -116,6 +117,13 @@ def run(group):
     require(
         sorted(p.name for p in tasks.iterdir()) == ids, "Unexpected generated task IDs"
     )
+    for q in ids:
+        spec = tomllib.loads((tasks / q / "task.toml").read_text())
+        require(spec["task"]["name"] == f"cme-spectrumbench/{q}", f"{q}: task name")
+        require(spec["verifier"]["environment_mode"] == "separate", f"{q}: verifier")
+        require(spec["artifacts"] == ["/workspace/answer.json"], f"{q}: artifacts")
+        require(spec["environment"]["network_mode"] == "no-network", f"{q}: network")
+    print(f"Task policy verified on {len(ids)} tasks", flush=True)
     task_digest = digest(tasks, ids)
     expected = read(Path(__file__).with_name("digests.json"))[group]
     require(
