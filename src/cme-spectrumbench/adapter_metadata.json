@@ -29,7 +29,7 @@
         "parity_matching_agents": [],
         "parity_unmatching_agents": [],
         "parity_costs": "$1.34",
-        "notes": "Proposed 19-task split. Estimated peak API cost for 114 trials plus 10 smoke trials, excluding infrastructure. Formal parity pending approval."
+        "notes": "The 19-task split and cost estimate describe the December 25 pilot only. All 114 pilot trials and 10 smoke trials reached the 12-call cap with a forced final turn. Neither run counts toward formal parity. Full coverage (190 tasks) is proposed, pending confirmation. The adapter preserves signed values and scientific notation and explicitly requests zero for missing bands. B4 and C scores are not directly comparable with published results."
       }
     ]
   }

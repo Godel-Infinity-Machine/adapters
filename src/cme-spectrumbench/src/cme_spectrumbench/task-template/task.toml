@@ -21,11 +21,14 @@ dataset_revision = "{revision}"
 
 [verifier]
 environment_mode = "separate"
+network_mode = "no-network"
 timeout_sec = 60.0
 
 [agent]
+network_mode = "no-network"
 timeout_sec = 900.0
 
 [environment]
-network_mode = "no-network"
+# Allow standard agents to install their dependencies during setup.
+network_mode = "public"
 build_timeout_sec = 600.0

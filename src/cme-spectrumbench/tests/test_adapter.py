@@ -2,6 +2,8 @@
 
 import json
 import runpy
+import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -97,7 +99,9 @@ class CatalogTests(unittest.TestCase):
             task = dest / q.task_id
             config = tomllib.loads((task / "task.toml").read_text())
             self.assertEqual(config["task"]["name"], "cme-spectrumbench/q126")
-            self.assertEqual(config["environment"]["network_mode"], "no-network")
+            self.assertEqual(config["environment"]["network_mode"], "public")
+            self.assertEqual(config["agent"]["network_mode"], "no-network")
+            self.assertEqual(config["verifier"]["network_mode"], "no-network")
             self.assertEqual(config["verifier"]["environment_mode"], "separate")
             self.assertEqual(config["artifacts"], ["/workspace/answer.json"])
             instruction = (task / "instruction.md").read_text()
@@ -127,6 +131,46 @@ class CatalogTests(unittest.TestCase):
 
 
 class VerifierTests(unittest.TestCase):
+    def test_reward_file_only_on_successful_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests = shutil.copytree(TEMPLATE / "tests", root / "tests")
+            # Redirect the container paths into this temporary working directory.
+            wrapper = tests / "test.sh"
+            wrapper.write_text(
+                wrapper.read_text()
+                .replace("/logs/verifier", "logs/verifier")
+                .replace("/workspace/answer.json", "answer.json")
+            )
+            logs = root / "logs/verifier"
+            logs.mkdir(parents=True)
+            reward = logs / "reward.txt"
+            alternate = logs / "reward.json"
+            reference = tests / "reference.json"
+            reference.write_text('{"values": [1], "sigma": 0.01, "scale": 1}')
+            for answer, expected in [(None, 0), ("bad", 0), ("1", 1), ("1", None)]:
+                with self.subTest(answer=answer, expected=expected):
+                    reward.write_text("0.5")
+                    alternate.write_text('{"reward": 0.5}')
+                    if answer is not None:
+                        (root / "answer.json").write_text(answer)
+                    if expected is None:
+                        reference.write_text("{")
+                    result = subprocess.run(
+                        ["bash", str(wrapper)],
+                        check=False,
+                        cwd=root,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertFalse(alternate.exists())
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(reward.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(float(reward.read_text()), expected)
+
     def test_signed_scientific_json(self):
         reference = {"values": [-0.7, 0.2, -1e-5], "scale": 1, "sigma": 0.01}
         with tempfile.TemporaryDirectory() as tmp:
