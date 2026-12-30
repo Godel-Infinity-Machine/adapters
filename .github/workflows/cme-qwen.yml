@@ -1,0 +1,38 @@
+name: CME Q12 Qwen provider check
+on:
+  push:
+    branches: [cme-spectrumbench-qwen-q012]
+permissions:
+  contents: read
+jobs:
+  catalog:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check Qwen availability without any generations
+        env:
+          PROVIDER_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+        run: |
+          python -I - <<'PY'
+          import http.client, json, os, ssl, sys
+          key = os.environ.pop("PROVIDER_KEY", "").strip()
+          if not key:
+              sys.exit("Repository key missing.")
+          conn = http.client.HTTPSConnection("api.chatanywhere.org", timeout=25,
+                                           context=ssl.create_default_context())
+          try:
+              conn.request("GET","/v1/models",headers={"Authorization":"Bearer "+key})
+              r = conn.getresponse()
+              print("Catalog HTTP", r.status)
+              if r.status != 200:
+                  sys.exit(2)
+              names = {x.get("id","") for x in json.loads(r.read(3000000))["data"] if isinstance(x,dict)}
+              for model in ("qwen3.5-397b-a17b","qwen3.5-plus","qwen3-235b-a22b-thinking-2507",
+                            "qwen/qwen3-235b-a22b-thinking-2507","qwen3.8-max","qwen4-max"):
+                  print("Qwen catalog", model, "listed" if model in names else "unlisted")
+          except Exception as e:
+              sys.exit(type(e).__name__)
+          finally:
+              conn.close()
+          PY
