@@ -91,24 +91,23 @@ def protocol():
         url=bridge.URL,
         adapter_commit=PR,
         upstream_revision=REV,
-        temperature=0,
-        thinking_requested="disabled",
+        temperature=None,
+        thinking_requested="enabled",
+        reasoning_effort="high",
+        replay_policy="In-memory only for this trial, by assistant turn and tool IDs. No private text in traces or logs.",
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
-        tool_protocol="python-program",
-        transport="nonstreaming chat completions without native tools",
-        system_prompt=bridge.PYTHON_SYSTEM,
-        program_prompt=bridge.PROGRAM_SYSTEM,
-        termination="First nonempty file. An invalid submission receives zero. No automatic answer extraction.",
-        session_feedback="Actual Python output, remaining turns and file presence. No answer validation or hints.",
+        session_feedback="Both sides show remaining turns, file presence, repeated outputs, and a save reminder after four turns without a file. No grade or reference is available.",
+        transport="nonstreaming chat completions, single-message adaptation to Qwen-Agent",
+        system_prompt=bridge.SYSTEM_PROMPT,
         empty_response_policy="Pause without a score. Never resend unchanged history.",
         pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",
         tool_chars_head_tail=[2048, 2048],
         trial_timeout_s=900,
         full=SUBSET,
         smoke=SMOKE,
-        agent="cme-python-program 1.1.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
+        agent="Qwen-Agent Assistant, native tool calls, persistent Jupyter inside Docker",
         harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, same answer.json submission on both sides, no DB or OpenRouter",
         files={f: hashed(BASE / f) for f in files},
         tasks_sha=fingerprint(WORK / "harbor"),
@@ -196,9 +195,7 @@ def original(cfg, folder):
         old = signal.signal(signal.SIGALRM, timed_out)
         signal.alarm(900)
         try:
-            (bridge.notebook if cfg["stage"] == "smoke" else bridge.infer)(
-                cfg, execute, folder
-            )
+            bridge.infer(cfg, execute, folder)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old)
@@ -270,8 +267,8 @@ def verify_job(folder, q, digest):
         t["task_name"] == "cme-spectrumbench/" + q
         and not t.get("exception_info")
         and t["task_checksum"]
-        and t["agent_info"]["name"] == "cme-python-program"
-        and t["agent_info"]["version"] == "1.1.0",
+        and t["agent_info"]["name"] == "cme-qwen"
+        and t["agent_info"]["version"] == "0.0.34",
         "Unexpected trial",
     )
     agent_file = paths[0].parent / "artifacts/workspace/answer.json"

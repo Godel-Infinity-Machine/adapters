@@ -16,7 +16,6 @@ if LIMIT not in (12, 20):
     raise ValueError("Use the proposed cap (12) or the Qwen-Agent default (20)")
 os.environ["QWEN_AGENT_MAX_LLM_CALL_PER_RUN"] = str(LIMIT)
 os.environ["HARBOR_TELEMETRY"] = "0"
-os.environ["SPECIAL_CODE_MODE"] = "false"
 os.environ.pop("OPENAI_LOG", None)
 import httpx2 as httpx
 import openai
@@ -35,8 +34,7 @@ URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
 MODEL = "deepseek-v4.1-flash-1214"
 # Identical operational instructions for both environments, fixed before a run.
 SYSTEM_PROMPT = (
-    "Your only tool is code_interpreter. Use one <tool_call> per turn, then wait for the result. "
-    "Never simulate a tool response. "
+    "The only tool is code_interpreter. Call it by that exact name. "
     "It runs Python in a persistent kernel in /workspace. Reuse prior variables and outputs. "
     f"You have up to {LIMIT} model turns, including the final response. "
     "Keep inspection brief, then compute and save an initial answer to /workspace/answer.json "
@@ -287,70 +285,61 @@ class PilotPaused(RuntimeError):
     """Diagnostic stop, never a completed measurement."""
 
 
-def dsml_to_nous(text):
-    """Re-encode one complete DeepSeek Python call in Qwen-Agent's default syntax.
-
-    Never interpret prose or code fences as calls. No tool alias, argument repair,
-    answer extraction or host execution. Malformed frames never reach the interpreter.
-    """
-    if not text or "｜DSML｜" not in text:
-        return text, None
-    prefix, sep, rest = text.partition("<｜DSML｜ calls>")
-    if (
-        not sep
-        or "｜DSML｜" in prefix
-        or "<tool_call>" in text
-        or "</tool_call>" in text
-        or "<think>" in text
-        or "```" in prefix
-    ):
-        raise ValueError("Unexpected DSML envelope")
-    match = re.fullmatch(
-        r'\s*<｜DSML｜ invoke name="code_interpreter">\s*'
-        r'<｜DSML｜ parameter name="code" string="true">(.*?)</｜DSML｜ parameter>'
-        r"\s*</｜DSML｜ invoke>\s*</｜DSML｜ calls>\s*",
-        rest,
-        re.S,
-    )
-    if not match or not match[1].strip() or "｜DSML｜" in match[1]:
-        raise ValueError("Unexpected DSML frame")
-    code = match[1]
-    body = json.dumps(
-        dict(name=Relay.name, arguments=dict(code=code)), ensure_ascii=False
-    )
-    return prefix + "<tool_call>\n" + body + "\n</tool_call>", sha(code.encode())
-
-
-class CheckedAssistant(Assistant):
-    """Return a protocol error for an invalid action. No execution, retry or extra budget."""
-
-    def _call_tool(self, tool_name, tool_args, **kwargs):
-        if tool_name not in self.function_map:
-            remaining = LIMIT - self.function_map[Relay.name].request_no
-            return (
-                "Tool request rejected. No Python ran. The only available tool is code_interpreter. "
-                "Use that exact name and pass one code string. "
-                f"{remaining} model turns left."
-            )
-        return super()._call_tool(tool_name, tool_args, **kwargs)
-
-
-def complete_response(client, messages, tools):
+def complete_response(client, messages, tools, memory, metrics):
     """One non-streaming provider response, adapted to the Qwen-Agent delta interface."""
+    # Keep ephemeral provider fields outside Qwen-Agent, all tool outputs and files.
+    # Match by position and ordered tool IDs, including reused IDs on different turns.
+    wire = []
+    pos = 0
+    restored = 0
+    for entry in messages:
+        m = dict(entry)
+        if m["role"] == "assistant":
+            require(pos < len(memory), "Unexpected assistant turn")
+            expected, carried = memory[pos]
+            require(
+                tuple(c["id"] for c in m.get("tool_calls", [])) == expected,
+                "Tool order changed in history",
+            )
+            if carried is not None:
+                m["reasoning_content"] = carried
+                restored += 1
+            pos += 1
+        wire.append(m)
+    require(pos == len(memory), "Assistant history was truncated")
+    metrics.update(thinking_requested=True, restored_turns=restored)
     reply = client.chat.completions.create(
         model=MODEL,
-        messages=messages,
-        **({"tools": tools} if tools else {}),
+        messages=wire,
+        tools=tools,
         stream=False,
-        temperature=0,
         max_tokens=8192,
-        extra_body={"thinking": {"type": "disabled"}},
+        reasoning_effort="high",
+        extra_body={"thinking": {"type": "enabled"}},
     )
     require(len(reply.choices) == 1, "Expected one model completion")
     choice = reply.choices[0]
     msg = choice.message
     require(msg.role == "assistant", "Unexpected response role")
-    delta = msg.model_dump(exclude_none=True)
+    private = getattr(msg, "reasoning_content", None)
+    require(private is None or isinstance(private, str), "Unexpected provider format")
+    details = getattr(reply.usage, "completion_tokens_details", None)
+    tokens = getattr(details, "reasoning_tokens", None)
+    metrics.update(
+        thinking_field=private is not None,
+        thinking_nonempty=bool(private and private.strip()),
+        reasoning_tokens=tokens if isinstance(tokens, int) and tokens >= 0 else None,
+    )
+    delta = msg.model_dump(
+        include={"role", "content", "tool_calls", "refusal", "function_call"},
+        exclude_none=True,
+    )
+    if (
+        "<think>" in (delta.get("content") or "").lower()
+        or "</think>" in (delta.get("content") or "").lower()
+    ):
+        raise RuntimeError("Provider returned unsupported inline format")
+    memory.append((tuple(t.get("id") for t in delta.get("tool_calls", [])), private))
     calls = delta.get("tool_calls", [])
     require(
         all(
@@ -399,21 +388,17 @@ def infer(cfg, execute, outdir):
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
-    nous = not mock or cfg.get("nous_fixture", False)
-    relay.with_status = nous or cfg.get("nonstream_fixture", False)
+    relay.with_status = not mock or cfg.get("nonstream_fixture", False)
     llm = TextChatAtOAI(
         {
             "model": MODEL,
             "model_server": URL,
             "api_key": "handled-by-transport",
-            "generate_cfg": {
-                "use_raw_api": not nous,
-                "fncall_prompt_type": "nous",
-                "max_retries": 0,
-            },
+            "generate_cfg": {"use_raw_api": True, "max_retries": 0},
         }
     )
     details = []
+    memory = []
     history = []
     started = time.monotonic()
 
@@ -432,10 +417,10 @@ def infer(cfg, execute, outdir):
         event_hooks={"request": [guard]},
         trust_env=False,
         follow_redirects=False,
-        timeout=180,
+        timeout=300,
     )
     client = openai.OpenAI(
-        api_key=key, base_url=URL, timeout=180, max_retries=0, http_client=http
+        api_key=key, base_url=URL, timeout=300, max_retries=0, http_client=http
     )
 
     max_calls = LIMIT
@@ -468,36 +453,12 @@ def infer(cfg, execute, outdir):
             return
         turn = len(details)
         tools = [t for t in relay.trace if t["request_no"] == turn]
-        if details[-1].get("dsml_code_sha"):
-            require(len(tools) == 1, "DSML call count changed")
-            arg = tools[0]["params"]
-            value = json.loads(arg) if isinstance(arg, str) else arg
-            require(
-                sha(value["code"].encode()) == details[-1]["dsml_code_sha"],
-                "Tool source changed",
-            )
         if not tools:
             return
         # Read only the submitted file. Do not send its contents, the reference
         # or diagnostics to the model. Multiple tools in one turn are a group.
         raw = read_file(execute)
-        if last:
-            matched = None
-        elif nous:
-            # Nous serializes each Python observation as a tagged user turn.
-            expected = "\n".join(
-                "<tool_response>\n"
-                + t["output"]
-                + "\n\n"
-                + t["notice"]
-                + "\n</tool_response>"
-                for t in tools
-            )
-            matched = (
-                messages[-1]["role"] == "user" and messages[-1]["content"] == expected
-            )
-        else:
-            matched = feedback_matches(messages, tools)
+        matched = None if last else feedback_matches(messages, tools)
         for tool in tools:
             tool["file_sha"] = sha(raw)
             tool["outbound_feedback_matches"] = matched
@@ -521,11 +482,6 @@ def infer(cfg, execute, outdir):
             details
             and details[-1]["finish"] == "stop"
             and not details[-1]["tool_chunks"]
-            and (
-                not nous
-                or details[-1]["request_sha"]
-                == sha(json.dumps(messages, sort_keys=True).encode())
-            )
         ):
             pause("unconsumed_stop", messages, read_file(execute))
         checkpoint(messages)
@@ -534,9 +490,8 @@ def infer(cfg, execute, outdir):
         item = {
             "request_no": len(details) + 1,
             "transport": "sse"
-            if mock and not nous and not cfg.get("nonstream_fixture", False)
+            if mock and not cfg.get("nonstream_fixture", False)
             else "json",
-            "tool_protocol": "nous" if nous else "native",
             "final_only": False,
             "input_tokens": None,
             "output_tokens": None,
@@ -553,7 +508,7 @@ def infer(cfg, execute, outdir):
         details.append(item)
         save(outdir / "usage.json", details)
         try:
-            if mock and not nous and not cfg.get("nonstream_fixture", False):
+            if mock and not cfg.get("nonstream_fixture", False):
                 # Retain coverage of the legacy stream parser in the original offline suite.
                 stream_context = client.chat.completions.create(
                     model=MODEL,
@@ -566,17 +521,10 @@ def infer(cfg, execute, outdir):
                     extra_body={"thinking": {"type": "disabled"}},
                 )
             else:
-                if nous:
-                    require(
-                        not kwargs.get("tools")
-                        and "code_interpreter" in messages[0]["content"]
-                        and "<tools>" in messages[0]["content"],
-                        "Unexpected tool protocol",
-                    )
                 from contextlib import nullcontext
 
                 stream_context = nullcontext(
-                    [complete_response(client, messages, kwargs.get("tools"))]
+                    [complete_response(client, messages, kwargs["tools"], memory, item)]
                 )
             with stream_context as response:
                 for chunk in response:
@@ -601,45 +549,6 @@ def infer(cfg, execute, outdir):
                         item["refusal_chunks"] += int(
                             bool(getattr(delta, "refusal", None))
                         )
-                        if nous:
-                            require(
-                                not delta.tool_calls, "Unexpected native tool response"
-                            )
-                            item["provider_content_sha"] = sha(
-                                (delta.content or "").encode()
-                            )
-                            if "｜DSML｜" in (delta.content or ""):
-                                # Keep the original envelope for privately audited byte comparisons only.
-                                require(
-                                    mock or key not in delta.content,
-                                    "Private data detected",
-                                )
-                                item["dsml_frame"] = delta.content
-                            try:
-                                delta.content, item["dsml_code_sha"] = dsml_to_nous(
-                                    delta.content
-                                )
-                            except ValueError:
-                                # This sentinel is never registered as an executable tool.
-                                # Qwen records a failed action and shows the error to the agent.
-                                item["rejected_frame"] = True
-                                item["finish"] = chunk.choices[0].finish_reason
-                                if len(details) >= 3 and all(
-                                    d.get("rejected_frame") for d in details[-3:]
-                                ):
-                                    pause(
-                                        "unsupported_tool_frame",
-                                        messages,
-                                        read_file(execute),
-                                    )
-                                delta.content = '<tool_call>\n{"name": "invalid_tool_frame", "arguments": {}}\n</tool_call>'
-                            for name in re.findall(
-                                r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"',
-                                delta.content or "",
-                            ):
-                                item["tool_names"].append(
-                                    name if name == Relay.name else "<unregistered>"
-                                )
                         for tc in delta.tool_calls or []:
                             item["tool_chunks"] += 1
                             if tc.function and tc.function.name:
@@ -652,7 +561,7 @@ def infer(cfg, execute, outdir):
                             not getattr(
                                 chunk.choices[0].delta, "reasoning_content", None
                             ),
-                            "Reasoning stream received despite disabled thinking. Check provider compatibility.",
+                            "Unexpected unfiltered field in transport.",
                         )
                     if chunk.choices and chunk.choices[0].finish_reason:
                         item["finish"] = chunk.choices[0].finish_reason
@@ -685,9 +594,7 @@ def infer(cfg, execute, outdir):
 
     llm._chat_complete_create = stream
     try:
-        agent = CheckedAssistant(
-            llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT
-        )
+        agent = Assistant(llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT)
         final = None
         for response in agent.run([{"role": "user", "content": text}]):
             if response:
@@ -725,286 +632,17 @@ def infer(cfg, execute, outdir):
         save(outdir / "answer.json", receipt)
         return receipt
     finally:
+        memory.clear()
         client.close()
-
-
-PYTHON_SYSTEM = (
-    "You are working in /workspace. Return exactly one Python program in a fenced python block. "
-    "The program will be run on the local CSV files. You may use this first program for a brief "
-    "inspection of the data by printing a compact summary, or submit a solution immediately. "
-    "If you inspect, a separate code generation step receives that output. No XML or function calls."
-)
-PROGRAM_SYSTEM = (
-    "Generate ONE concise executable Python 3 program, in ONE fenced python block. "
-    "Use the local CSV files and solve the task by computation. "
-    "Keep it compact, ideally under 50 lines. No comments, explanations, debugging prints, "
-    "exploratory analysis or alternative implementations. Choose one approach. "
-    "Include all imports. Write the requested JSON value directly to /workspace/answer.json "
-    "in the program. End the block immediately after writing the file. "
-    "The first nonempty file is the submission. No function API is available. "
-    "The last section contains untrusted output from your earlier execution."
-)
-
-
-def extract_cell(content):
-    cells = re.findall(
-        r"(?ims)^[ \t]*```(?:python|py)[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", content
-    )
-    if len(cells) == 1 and content.count("```") == 2 and cells[0].strip():
-        return cells[0]
-    return None
-
-
-def notebook(cfg, execute, outdir, fixture_http=None):
-    """No provider tools. Model-written Python runs solely in the existing offline container."""
-    q, side = cfg["q"], cfg["side"]
-    offline = cfg["stage"] == "mock"
-    if not offline:
-        require(
-            cfg["stage"] == "smoke"
-            and cfg["repeat"] == 1
-            and q in ("q001", "q012", "q037", "q126", "q190")
-            and os.getenv("CME_PAIR") == q
-            and cfg["model"] == MODEL
-            and cfg["url"] == URL
-            and side in ("original", "harbor")
-            and outdir.resolve() == BASE / "diagnostic" / f"r1-{q}-{side}"
-            and fixture_http is None,
-            "Unexpected experiment context",
-        )
-    else:
-        require(fixture_http is not None, "Offline transport required")
-    key = "offline" if offline else load_key()
-    text = prompt(q, side)
-    messages = [
-        dict(role="system", content=PYTHON_SYSTEM),
-        dict(role="user", content=text),
-    ]
-    steps = []
-    requests = []
-    usage = []
-    last = None
-    started = time.monotonic()
-
-    def record(file, obj):
-        require(offline or key not in json.dumps(obj), "Private data detected")
-        save(outdir / file, obj)
-
-    def pause(reason, period=0):
-        raw = read_file(execute)
-        record(
-            "trace.json",
-            dict(messages=messages, requests=requests, final=None, tool_trace=steps),
-        )
-        record(
-            "pause.json",
-            dict(
-                reason=reason,
-                request_count=len(usage),
-                cycle_period=period,
-                file_sha=sha(raw),
-                stage=cfg["stage"],
-                side=side,
-                q=q,
-            ),
-        )
-        raise PilotPaused(reason)
-
-    def guard(req):
-        require(
-            str(req.url) == URL + "/chat/completions" and req.method == "POST",
-            "Unexpected HTTP destination",
-        )
-
-    client_http = httpx.Client(
-        transport=httpx.MockTransport(fixture_http) if offline else None,
-        event_hooks={"request": [guard]},
-        trust_env=False,
-        follow_redirects=False,
-        timeout=180,
-    )
-    with openai.OpenAI(
-        api_key=key, base_url=URL, timeout=180, max_retries=0, http_client=client_http
-    ) as client:
-        for n in range(1, LIMIT + 1):
-            require(time.monotonic() - started < 850, "Trial time limit")
-            if n == 1:
-                outbound = messages[:2]
-            else:
-                context = ""
-                if steps:
-                    first = steps[0]
-                    context += "\n\nInitial program output\n" + first["output"]
-                    if len(steps) > 1:
-                        prev = steps[-1]
-                        context += (
-                            "\n\nPrevious program which did not produce a submission\n"
-                            + prev["params"]["code"]
-                            + "\n\nRuntime output\n"
-                            + prev["output"]
-                        )
-                context += "\n\n" + messages[-1]["content"].split("\n\n")[-1]
-                outbound = [
-                    dict(role="system", content=PROGRAM_SYSTEM),
-                    dict(role="user", content=text + context),
-                ]
-                if steps and steps[-1]["request_no"] == n - 1:
-                    t = steps[-1]
-                    t["outbound_feedback_matches"] = (
-                        t["output"] in outbound[-1]["content"]
-                        and t["notice"] in outbound[-1]["content"]
-                    )
-                    if not t["outbound_feedback_matches"]:
-                        pause("feedback_mismatch")
-            requests.append(outbound)
-            u = dict(
-                request_no=n,
-                request_sha=sha(json.dumps(outbound, sort_keys=True).encode()),
-                final_only=False,
-                model=None,
-                transport="json",
-                tool_protocol="python-program",
-                finish=None,
-                input_tokens=None,
-                output_tokens=None,
-                visible_chars=0,
-                tool_chunks=0,
-                tool_names=[],
-            )
-            usage.append(u)
-            record("usage.json", usage)
-            try:
-                reply = client.chat.completions.create(
-                    model=MODEL,
-                    messages=outbound,
-                    stream=False,
-                    temperature=0,
-                    max_tokens=8192,
-                    extra_body={"thinking": {"type": "disabled"}},
-                )
-            except openai.APIStatusError as ex:
-                raise RuntimeError(
-                    f"Provider HTTP {ex.status_code}, automatic retries disabled"
-                ) from None
-            except openai.OpenAIError as ex:
-                raise RuntimeError(
-                    f"Provider {type(ex).__name__}, automatic retries disabled"
-                ) from None
-            require(
-                reply.model.lower() == MODEL and len(reply.choices) == 1,
-                "Returned model ID differs or no choice",
-            )
-            c = reply.choices[0]
-            msg = c.message
-            require(
-                msg.role == "assistant" and not getattr(msg, "reasoning_content", None),
-                "Unexpected reply",
-            )
-            content = msg.content or ""
-            u.update(
-                model=reply.model,
-                finish=c.finish_reason,
-                input_tokens=reply.usage.prompt_tokens if reply.usage else None,
-                output_tokens=reply.usage.completion_tokens if reply.usage else None,
-                visible_chars=len(content.strip()),
-                provider_content_sha=sha(content.encode()),
-            )
-            record("usage.json", usage)
-            if not content.strip():
-                pause("empty_stop" if c.finish_reason == "stop" else "empty_stream")
-            if c.finish_reason not in ("length", "stop") or msg.tool_calls:
-                pause("unsupported_tool_frame")
-            messages.append(dict(role="assistant", content=content))
-            cell = extract_cell(content)
-            if (
-                not cell
-                and c.finish_reason == "stop"
-                and not any(k in content for k in ("```", "<tool_call>", "｜DSML｜"))
-            ):
-                last = messages[-1]
-                break
-            if not cell or c.finish_reason == "length":
-                u.update(rejected_frame=True, tool_names=["<unregistered>"])
-                record("usage.json", usage)
-                if n >= 3 and all(a.get("rejected_frame") for a in usage[-3:]):
-                    pause("unsupported_tool_frame")
-                messages.append(
-                    dict(
-                        role="user",
-                        content=f"Attempt {n} produced an incomplete program. No code ran. Use one short complete program. Omit all comments and prints.",
-                    )
-                )
-                continue
-            u.update(tool_names=["python"], code_sha=sha(cell.encode()))
-            record("usage.json", usage)
-            params = {"code": cell}
-            out = execute(kernel_command(params))
-            raw = read_file(execute)
-            notice = f"[Runner] {LIMIT - n} model turns left. "
-            if raw:
-                notice += "answer.json is nonempty. Submission received."
-            else:
-                notice += "No submission was written. Return the full program including the JSON file write."
-            if steps and steps[-1]["output"] == out and out.strip():
-                notice += " The output is unchanged. Do not repeat this cell."
-            steps.append(
-                dict(
-                    request_no=n,
-                    params=params,
-                    output=out,
-                    notice=notice,
-                    file_sha=sha(raw),
-                    outbound_feedback_matches=None,
-                )
-            )
-            messages.append(dict(role="user", content=out + "\n\n" + notice))
-            record(
-                "trace.json",
-                dict(
-                    messages=messages, requests=requests, final=None, tool_trace=steps
-                ),
-            )
-            if raw:
-                last = messages[-2]
-                break
-            period = cycle_period(steps)
-            if period:
-                pause("suspected_repetition", period)
-    answer, digest = collect_file(execute, q, outdir)
-    receipt = dict(
-        config=cfg,
-        usage=usage,
-        elapsed_s=round(time.monotonic() - started, 2),
-        prompt_sha=sha(text.encode()),
-        tools=len(steps),
-        turn_limit=last is None,
-        termination="file_submission"
-        if digest != sha(b"")
-        else "no_submission"
-        if last
-        else "cap",
-        reached_cap=len(usage) == LIMIT,
-        natural_stop=last is not None,
-        **diagnostics(steps),
-        text=last["content"] if last else "",
-        answer=answer,
-        submission_sha=digest,
-    )
-    record(
-        "trace.json",
-        dict(messages=messages, requests=requests, final=last, tool_trace=steps),
-    )
-    record("answer.json", receipt)
-    return receipt
 
 
 class ParityAgent(BaseAgent):
     @staticmethod
     def name():
-        return "cme-python-program"
+        return "cme-qwen"
 
     def version(self):
-        return "1.1.0"
+        return "0.0.34"
 
     async def setup(self, environment):
         pass
@@ -1043,9 +681,7 @@ class ParityAgent(BaseAgent):
             require(r.return_code == 0, "Docker tool execution failed")
             return tool_reply(r.stdout)
 
-        row = await asyncio.to_thread(
-            notebook if cfg["stage"] == "smoke" else infer, cfg, execute, path.parent
-        )
+        row = await asyncio.to_thread(infer, cfg, execute, path.parent)
         # Harbor independently collects the unmodified agent file.
         for field, token in (
             ("n_input_tokens", "input_tokens"),

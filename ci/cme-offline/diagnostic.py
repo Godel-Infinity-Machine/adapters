@@ -126,7 +126,6 @@ def diagnose():
                     "unconsumed_stop",
                     "empty_stream",
                     "missing_tool_delta",
-                    "unsupported_tool_frame",
                 ),
                 "Unexpected pause",
             )
@@ -144,6 +143,9 @@ def diagnose():
                 (
                     t
                     for t in (
+                        "Tool order changed",
+                        "Assistant history was truncated",
+                        "unsupported inline format",
                         "HTTP 401",
                         "HTTP 403",
                         "HTTP 402",
@@ -202,10 +204,7 @@ def diagnose():
         trace = read(folder / "trace.json")["tool_trace"]
         require(
             0 < len(usage) <= bridge.LIMIT
-            and all(
-                i["transport"] == "json" and i["tool_protocol"] == "python-program"
-                for i in usage
-            )
+            and all(i["transport"] == "json" and i["thinking_requested"] for i in usage)
             and not any(i["final_only"] for i in usage)
             and all(i["model"] and i["model"].lower() == bridge.MODEL for i in usage),
             "Request contract failed",
@@ -216,6 +215,13 @@ def diagnose():
             side=side,
             status=status,
             calls=len(usage),
+            thinking_detected=sum(
+                bool(u.get("thinking_nonempty") or u.get("reasoning_tokens"))
+                for u in usage
+            ),
+            reasoning_token_total=sum(u["reasoning_tokens"] for u in usage)
+            if all(u.get("reasoning_tokens") is not None for u in usage)
+            else None,
             wrong_tool_turns=sum("<unregistered>" in t["tool_names"] for t in usage),
             empty_turns=sum(
                 not t["tool_chunks"] and not t["visible_chars"] for t in usage
