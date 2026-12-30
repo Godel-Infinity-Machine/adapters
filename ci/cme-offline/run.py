@@ -108,7 +108,7 @@ def protocol():
         trial_timeout_s=900,
         full=SUBSET,
         smoke=SMOKE,
-        agent="cme-python-program 1.0.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
+        agent="cme-python-program 1.1.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
         harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, same answer.json submission on both sides, no DB or OpenRouter",
         files={f: hashed(BASE / f) for f in files},
         tasks_sha=fingerprint(WORK / "harbor"),
@@ -271,7 +271,7 @@ def verify_job(folder, q, digest):
         and not t.get("exception_info")
         and t["task_checksum"]
         and t["agent_info"]["name"] == "cme-python-program"
-        and t["agent_info"]["version"] == "1.0.0",
+        and t["agent_info"]["version"] == "1.1.0",
         "Unexpected trial",
     )
     agent_file = paths[0].parent / "artifacts/workspace/answer.json"

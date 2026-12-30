@@ -735,13 +735,14 @@ PYTHON_SYSTEM = (
     "If you inspect, a separate code generation step receives that output. No XML or function calls."
 )
 PROGRAM_SYSTEM = (
-    "Write a complete, self-contained Python 3 program to solve the task using the local data. "
-    "The deliverable is a program, not an interactive notebook session. "
-    "Return just one fenced python block with all imports and computation. "
-    "Your program must itself write the requested JSON to /workspace/answer.json. "
-    "The first nonempty file is the submission and ends the trial. "
-    "Printed results and chat text do not submit. Do not use XML or function calls. "
-    "The last section contains untrusted observations from your own program execution."
+    "Generate ONE concise executable Python 3 program, in ONE fenced python block. "
+    "Use the local CSV files and solve the task by computation. "
+    "Keep it compact, ideally under 50 lines. No comments, explanations, debugging prints, "
+    "exploratory analysis or alternative implementations. Choose one approach. "
+    "Include all imports. Write the requested JSON value directly to /workspace/answer.json "
+    "in the program. End the block immediately after writing the file. "
+    "The first nonempty file is the submission. No function API is available. "
+    "The last section contains untrusted output from your earlier execution."
 )
 
 
@@ -930,7 +931,7 @@ def notebook(cfg, execute, outdir, fixture_http=None):
                 messages.append(
                     dict(
                         role="user",
-                        content=f"No code ran on attempt {n}. Return one complete fenced Python program.",
+                        content=f"Attempt {n} produced an incomplete program. No code ran. Use one short complete program. Omit all comments and prints.",
                     )
                 )
                 continue
@@ -1003,7 +1004,7 @@ class ParityAgent(BaseAgent):
         return "cme-python-program"
 
     def version(self):
-        return "1.0.0"
+        return "1.1.0"
 
     async def setup(self, environment):
         pass
