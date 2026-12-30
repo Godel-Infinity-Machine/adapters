@@ -126,6 +126,7 @@ def diagnose():
                     "unconsumed_stop",
                     "empty_stream",
                     "missing_tool_delta",
+                    "unsupported_tool_frame",
                 ),
                 "Unexpected pause",
             )

@@ -97,6 +97,7 @@ def protocol():
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
         tool_protocol="nous",
+        dsml="Accept a single complete code_interpreter call with one literal code string. Serialize to Nous and verify byte equality.",
         session_feedback="Both sides show remaining turns, file presence, repeated outputs, and a save reminder after four turns without a file. No grade or reference is available.",
         transport="nonstreaming chat completions, single-message adaptation to Qwen-Agent",
         system_prompt=bridge.SYSTEM_PROMPT,

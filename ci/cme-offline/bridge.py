@@ -287,6 +287,40 @@ class PilotPaused(RuntimeError):
     """Diagnostic stop, never a completed measurement."""
 
 
+def dsml_to_nous(text):
+    """Re-encode one complete DeepSeek Python call in Qwen-Agent's default syntax.
+
+    Never interpret prose or code fences as calls. No tool alias, argument repair,
+    answer extraction or host execution. A malformed frame is a diagnostic pause.
+    """
+    if not text or "｜DSML｜" not in text:
+        return text, None
+    prefix, sep, rest = text.partition("<｜DSML｜ calls>")
+    if (
+        not sep
+        or "｜DSML｜" in prefix
+        or "<tool_call>" in text
+        or "</tool_call>" in text
+        or "<think>" in text
+        or "```" in prefix
+    ):
+        raise ValueError("Unexpected DSML envelope")
+    match = re.fullmatch(
+        r'\s*<｜DSML｜ invoke name="code_interpreter">\s*'
+        r'<｜DSML｜ parameter name="code" string="true">(.*?)</｜DSML｜ parameter>'
+        r"\s*</｜DSML｜ invoke>\s*</｜DSML｜ calls>\s*",
+        rest,
+        re.S,
+    )
+    if not match or not match[1].strip() or "｜DSML｜" in match[1]:
+        raise ValueError("Unexpected DSML frame")
+    code = match[1]
+    body = json.dumps(
+        dict(name=Relay.name, arguments=dict(code=code)), ensure_ascii=False
+    )
+    return prefix + "<tool_call>\n" + body + "\n</tool_call>", sha(code.encode())
+
+
 def complete_response(client, messages, tools):
     """One non-streaming provider response, adapted to the Qwen-Agent delta interface."""
     reply = client.chat.completions.create(
@@ -420,6 +454,14 @@ def infer(cfg, execute, outdir):
             return
         turn = len(details)
         tools = [t for t in relay.trace if t["request_no"] == turn]
+        if details[-1].get("dsml_code_sha"):
+            require(len(tools) == 1, "DSML call count changed")
+            arg = tools[0]["params"]
+            value = json.loads(arg) if isinstance(arg, str) else arg
+            require(
+                sha(value["code"].encode()) == details[-1]["dsml_code_sha"],
+                "Tool source changed",
+            )
         if not tools:
             return
         # Read only the submitted file. Do not send its contents, the reference
@@ -549,6 +591,20 @@ def infer(cfg, execute, outdir):
                             require(
                                 not delta.tool_calls, "Unexpected native tool response"
                             )
+                            item["provider_content_sha"] = sha(
+                                (delta.content or "").encode()
+                            )
+                            try:
+                                delta.content, item["dsml_code_sha"] = dsml_to_nous(
+                                    delta.content
+                                )
+                            except ValueError:
+                                item["finish"] = chunk.choices[0].finish_reason
+                                pause(
+                                    "unsupported_tool_frame",
+                                    messages,
+                                    read_file(execute),
+                                )
                             for name in re.findall(
                                 r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"',
                                 delta.content or "",

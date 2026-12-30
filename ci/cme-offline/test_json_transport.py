@@ -122,7 +122,7 @@ class TestTransport(unittest.TestCase):
         return requests
 
     def test_nous(self):
-        for case in ("stop", "empty", "repeat", "cap"):
+        for case in ("stop", "empty", "repeat", "cap", "dsml"):
             with self.subTest(case=case):
                 self.assertEqual(self.nous("original", case), self.nous("harbor", case))
 
@@ -148,7 +148,7 @@ class TestTransport(unittest.TestCase):
                     self.assertIn("identical", msgs[-1]["content"])
             if case == "empty":
                 content = ""
-            elif case == "stop" and i == 2:
+            elif case in ("stop", "dsml") and i == 2:
                 content = "done"
             else:
                 fc = {
@@ -159,6 +159,14 @@ class TestTransport(unittest.TestCase):
                 }
                 content = (
                     "Running Python.\n<tool_call>\n" + json.dumps(fc) + "\n</tool_call>"
+                )
+            if case == "dsml" and i < 2:
+                content = (
+                    'Testing.\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="code_interpreter">\n'
+                    '<｜DSML｜ parameter name="code" string="true">'
+                    + f"print({i})\n"
+                    + "</｜DSML｜ parameter>\n"
+                    "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
                 )
             return bridge.httpx.Response(
                 200,
@@ -182,7 +190,7 @@ class TestTransport(unittest.TestCase):
             if cmd == bridge.READ_COMMAND:
                 return (
                     base64.b64encode(b"[1,-0.2,3]").decode()
-                    if case == "stop" and len(done) == 2
+                    if case in ("stop", "dsml") and len(done) == 2
                     else ""
                 )
             done.append(cmd)
@@ -218,14 +226,33 @@ class TestTransport(unittest.TestCase):
                         for x in row["usage"]
                     )
                 )
-                self.assertEqual(row["natural_stop"], case == "stop")
+                self.assertEqual(row["natural_stop"], case in ("stop", "dsml"))
                 self.assertEqual(row["turn_limit"], case == "cap")
-                self.assertEqual(len(done), 2 if case == "stop" else bridge.LIMIT)
                 self.assertEqual(
-                    row["answer"], [1, -0.2, 3] if case == "stop" else None
+                    len(done), 2 if case in ("stop", "dsml") else bridge.LIMIT
+                )
+                self.assertEqual(
+                    row["answer"], [1, -0.2, 3] if case in ("stop", "dsml") else None
                 )
                 self.assertEqual(row["usage"][0]["tool_names"], ["code_interpreter"])
         return seen
+
+    def test_dsml_rejects_other_frames(self):
+        example = (
+            '<｜DSML｜ calls><｜DSML｜ invoke name="code_interpreter">'
+            '<｜DSML｜ parameter name="code" string="true">print(1)</｜DSML｜ parameter>'
+            "</｜DSML｜ invoke></｜DSML｜ calls>"
+        )
+        for bad in [
+            example + example,
+            example[:-1],
+            example.replace("code_interpreter", "other"),
+            example.replace('string="true"', 'string="false"'),
+            example + "tail",
+        ]:
+            with self.assertRaises(ValueError):
+                bridge.dsml_to_nous(bad)
+        self.assertEqual(bridge.dsml_to_nous("done"), ("done", None))
 
     def test_notices(self):
         notice = bridge.tool_status(6, False, [{"output": "sample"}], "sample")
