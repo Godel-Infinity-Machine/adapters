@@ -291,7 +291,7 @@ def dsml_to_nous(text):
     """Re-encode one complete DeepSeek Python call in Qwen-Agent's default syntax.
 
     Never interpret prose or code fences as calls. No tool alias, argument repair,
-    answer extraction or host execution. A malformed frame is a diagnostic pause.
+    answer extraction or host execution. Malformed frames never reach the interpreter.
     """
     if not text or "｜DSML｜" not in text:
         return text, None
@@ -319,6 +319,20 @@ def dsml_to_nous(text):
         dict(name=Relay.name, arguments=dict(code=code)), ensure_ascii=False
     )
     return prefix + "<tool_call>\n" + body + "\n</tool_call>", sha(code.encode())
+
+
+class CheckedAssistant(Assistant):
+    """Return a protocol error for an invalid action. No execution, retry or extra budget."""
+
+    def _call_tool(self, tool_name, tool_args, **kwargs):
+        if tool_name not in self.function_map:
+            remaining = LIMIT - self.function_map[Relay.name].request_no
+            return (
+                "Tool request rejected. No Python ran. The only available tool is code_interpreter. "
+                "Use that exact name and pass one code string. "
+                f"{remaining} model turns left."
+            )
+        return super()._call_tool(tool_name, tool_args, **kwargs)
 
 
 def complete_response(client, messages, tools):
@@ -594,17 +608,31 @@ def infer(cfg, execute, outdir):
                             item["provider_content_sha"] = sha(
                                 (delta.content or "").encode()
                             )
+                            if "｜DSML｜" in (delta.content or ""):
+                                # Keep the original envelope for privately audited byte comparisons only.
+                                require(
+                                    mock or key not in delta.content,
+                                    "Private data detected",
+                                )
+                                item["dsml_frame"] = delta.content
                             try:
                                 delta.content, item["dsml_code_sha"] = dsml_to_nous(
                                     delta.content
                                 )
                             except ValueError:
+                                # This sentinel is never registered as an executable tool.
+                                # Qwen records a failed action and shows the error to the agent.
+                                item["rejected_frame"] = True
                                 item["finish"] = chunk.choices[0].finish_reason
-                                pause(
-                                    "unsupported_tool_frame",
-                                    messages,
-                                    read_file(execute),
-                                )
+                                if len(details) >= 3 and all(
+                                    d.get("rejected_frame") for d in details[-3:]
+                                ):
+                                    pause(
+                                        "unsupported_tool_frame",
+                                        messages,
+                                        read_file(execute),
+                                    )
+                                delta.content = '<tool_call>\n{"name": "invalid_tool_frame", "arguments": {}}\n</tool_call>'
                             for name in re.findall(
                                 r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"',
                                 delta.content or "",
@@ -657,7 +685,9 @@ def infer(cfg, execute, outdir):
 
     llm._chat_complete_create = stream
     try:
-        agent = Assistant(llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT)
+        agent = CheckedAssistant(
+            llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT
+        )
         final = None
         for response in agent.run([{"role": "user", "content": text}]):
             if response:

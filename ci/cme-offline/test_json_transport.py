@@ -122,7 +122,7 @@ class TestTransport(unittest.TestCase):
         return requests
 
     def test_nous(self):
-        for case in ("stop", "empty", "repeat", "cap", "dsml"):
+        for case in ("stop", "empty", "repeat", "cap", "dsml", "recover", "reject"):
             with self.subTest(case=case):
                 self.assertEqual(self.nous("original", case), self.nous("harbor", case))
 
@@ -146,8 +146,15 @@ class TestTransport(unittest.TestCase):
                 )
                 if case == "repeat" and i == 2:
                     self.assertIn("identical", msgs[-1]["content"])
-            if case == "empty":
+            if case in ("recover", "reject") and i == 1:
+                self.assertIn("Tool request rejected", msgs[-1]["content"])
+                self.assertFalse(done)
+            if case == "reject" or (case == "recover" and i == 0):
+                content = '<｜DSML｜ calls><｜DSML｜ invoke name="other">wrong</｜DSML｜ invoke></｜DSML｜ calls>'
+            elif case == "empty":
                 content = ""
+            elif case == "recover" and i == 3:
+                content = "finished"
             elif case in ("stop", "dsml") and i == 2:
                 content = "done"
             else:
@@ -190,7 +197,7 @@ class TestTransport(unittest.TestCase):
             if cmd == bridge.READ_COMMAND:
                 return (
                     base64.b64encode(b"[1,-0.2,3]").decode()
-                    if case in ("stop", "dsml") and len(done) == 2
+                    if case in ("stop", "dsml", "recover") and len(done) == 2
                     else ""
                 )
             done.append(cmd)
@@ -210,14 +217,20 @@ class TestTransport(unittest.TestCase):
             tempfile.TemporaryDirectory() as td,
         ):
             p = Path(td)
-            if case in ("empty", "repeat"):
+            if case in ("empty", "repeat", "reject"):
                 with self.assertRaises(bridge.PilotPaused):
                     bridge.infer(cfg, execute, p)
                 self.assertEqual(
                     bridge.read(p / "pause.json")["reason"],
-                    "empty_stop" if case == "empty" else "suspected_repetition",
+                    "empty_stop"
+                    if case == "empty"
+                    else "unsupported_tool_frame"
+                    if case == "reject"
+                    else "suspected_repetition",
                 )
                 self.assertEqual(len(seen), 1 if case == "empty" else 3)
+                if case == "reject":
+                    self.assertFalse(done)
             else:
                 row = bridge.infer(cfg, execute, p)
                 self.assertTrue(
@@ -226,15 +239,26 @@ class TestTransport(unittest.TestCase):
                         for x in row["usage"]
                     )
                 )
-                self.assertEqual(row["natural_stop"], case in ("stop", "dsml"))
+                self.assertEqual(
+                    row["natural_stop"], case in ("stop", "dsml", "recover")
+                )
                 self.assertEqual(row["turn_limit"], case == "cap")
                 self.assertEqual(
-                    len(done), 2 if case in ("stop", "dsml") else bridge.LIMIT
+                    len(done),
+                    2 if case in ("stop", "dsml", "recover") else bridge.LIMIT,
                 )
                 self.assertEqual(
-                    row["answer"], [1, -0.2, 3] if case in ("stop", "dsml") else None
+                    row["answer"],
+                    [1, -0.2, 3] if case in ("stop", "dsml", "recover") else None,
                 )
-                self.assertEqual(row["usage"][0]["tool_names"], ["code_interpreter"])
+                if case == "recover":
+                    self.assertTrue(row["usage"][0]["rejected_frame"])
+                    self.assertEqual(len(seen), 4)
+                    self.assertEqual(len(done), 2)
+                else:
+                    self.assertEqual(
+                        row["usage"][0]["tool_names"], ["code_interpreter"]
+                    )
         return seen
 
     def test_dsml_rejects_other_frames(self):
