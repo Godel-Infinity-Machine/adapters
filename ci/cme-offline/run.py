@@ -96,6 +96,7 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
+        pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",
         tool_chars_head_tail=[2048, 2048],
         trial_timeout_s=900,
         full=SUBSET,
@@ -290,13 +291,26 @@ def trial(cfg, folder):
         require(read(path) == cfg, "Incompatible experiment state")
     else:
         save(path, cfg)
+    marker = folder / "pause.json"
+    if marker.exists():
+        raise bridge.PilotPaused(
+            f"Unresolved smoke pause in {folder}. No automatic replay."
+        )
     if not (folder / "answer.json").exists():
         if (folder / "usage.json").exists() or (folder / "jobs").exists():
             raise RuntimeError(
                 "Unfinished trial, check local logs before spending again: "
                 + str(folder)
             )
-        (harbor if side == "harbor" else original)(cfg, folder)
+        try:
+            (harbor if side == "harbor" else original)(cfg, folder)
+        except (ValueError, bridge.PilotPaused):
+            if not marker.exists():
+                raise
+        if marker.exists():
+            raise bridge.PilotPaused(
+                f"Pilot paused in {folder}. Inspect trace.json and usage.json."
+            )
     receipt = read(folder / "answer.json")
     require(
         receipt["config"] == cfg
@@ -353,6 +367,7 @@ def trial(cfg, folder):
         same_args_run=receipt["same_args_run"],
         same_args_and_output_run=receipt["same_args_and_output_run"],
         distinct_tool_inputs=receipt["distinct_tool_inputs"],
+        cycle_period=receipt["cycle_period"],
         input_tokens=tokens("input_tokens"),
         output_tokens=tokens("output_tokens"),
         truncated=receipt["turn_limit"] or any(i["finish"] == "length" for i in usage),
@@ -371,6 +386,39 @@ def trial(cfg, folder):
     return row
 
 
+def mock_cycle(meta):
+    # Separate from the scored mock and from every measured trial.
+    for side in ("original", "harbor"):
+        cfg = dict(
+            stage="mock",
+            fixture="repeat",
+            side=side,
+            q="q126",
+            repeat=1,
+            protocol=meta["id"],
+            url=bridge.URL,
+            model=bridge.MODEL,
+        )
+        folder = OUT / "mock-cycle" / f"{time.time_ns()}-{side}"
+        try:
+            trial(cfg, folder)
+        except bridge.PilotPaused:
+            marker = read(folder / "pause.json")
+            require(
+                marker["cycle_period"] == 1
+                and marker["request_count"] == len(read(folder / "usage.json")) == 3
+                and len(read(folder / "trace.json")["tool_trace"]) == 3
+                and not (folder / "answer.json").exists()
+                and not (folder / "row.json").exists(),
+                "Improper smoke pause",
+            )
+            print(
+                f"PASS: {side} Docker repeat fixture paused after 3 calls, no fourth request, no score."
+            )
+        else:
+            raise AssertionError("Repeating smoke fixture produced a score")
+
+
 def batch(stage, meta):
     target = OUT / stage
     rows = []
@@ -383,6 +431,13 @@ def batch(stage, meta):
                     for which in ("original", "harbor")
                 ),
                 "First paired round lacks usable files on one side",
+            )
+            require(
+                all(
+                    any(t["natural_stop"] for t in rows if t["side"] == which)
+                    for which in ("original", "harbor")
+                ),
+                "No natural stops on one side of round one. Retain all trials and investigate before scaling.",
             )
             if any(t["truncated"] for t in rows):
                 print(
@@ -492,6 +547,7 @@ def main():
         mockdir.rename(OUT / ("mock-archive-" + str(time.time_ns())))
     batch("mock", meta)
     if not live:
+        mock_cycle(meta)
         return
     bridge.load_key()
     smoke = batch("smoke", meta)
@@ -502,6 +558,10 @@ def main():
 
 
 def check_smoke(smoke, checked):
+    require(
+        not smoke["suspected_cycles"],
+        "Suspected cycling in smoke. Inspect trace, do not promote this pilot.",
+    )
     require(
         all(smoke["natural_stops"].values()),
         "No natural stop on at least one side. Inspect smoke traces before formal runs.",

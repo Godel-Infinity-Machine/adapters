@@ -88,6 +88,7 @@ def check_stats():
                 reached_cap=False,
                 same_args_run=1,
                 same_args_and_output_run=1,
+                cycle_period=0,
                 input_tokens=1,
                 output_tokens=2,
             )

@@ -18,11 +18,11 @@ os.environ["HARBOR_TELEMETRY"] = "0"
 os.environ.pop("OPENAI_LOG", None)
 import httpx2 as httpx
 import openai
-from data import BASE, WORK, parse, prompt, read, require, save, sha
+from data import WORK, parse, prompt, read, require, save, sha
 from harbor.agents.base import BaseAgent
 from qwen_agent.agents import Assistant
 from qwen_agent.agents.fncall_agent import MAX_LLM_CALL_PER_RUN
-from trace_audit import diagnostics
+from trace_audit import cycle_period, diagnostics
 from qwen_agent.llm.oai import TextChatAtOAI
 from qwen_agent.tools import BaseTool
 from qwen_agent.tools.code_interpreter import CodeInterpreter
@@ -46,9 +46,14 @@ print(json.dumps({'out':base64.b64encode(raw).decode()}))
 READ_COMMAND = ["python", "-I", "-c", _READER]
 
 
-def collect_file(execute, q, folder):
+def read_file(execute):
     raw = base64.b64decode(execute(READ_COMMAND), validate=True)
     require(len(raw) <= 65537, "Unbounded file collection")
+    return raw
+
+
+def collect_file(execute, q, folder):
+    raw = read_file(execute)
     if raw:
         (folder / "submission.bin").write_bytes(raw)
     return parse(raw, q), sha(raw)
@@ -88,11 +93,14 @@ class Relay(BaseTool):
         self.execute = call
         self.trace = []
         self.failed = False
+        self.request_no = 0
 
     def call(self, params, **kwargs):
         try:
             out = self.execute(kernel_command(params))
-            self.trace.append(dict(params=params, output=out))
+            self.trace.append(
+                dict(request_no=self.request_no, params=params, output=out)
+            )
             return out
         except Exception:
             self.failed = True
@@ -116,7 +124,19 @@ def normalized(messages):
     return result
 
 
-def fixture(req):
+def feedback_matches(messages, tools):
+    """Check the latest tool call IDs and observations in the outbound request."""
+    sent = [tc for m in messages for tc in m.get("tool_calls", [])][-len(tools) :]
+    returned = [m for m in messages if m["role"] == "tool"][-len(tools) :]
+    return len(sent) == len(returned) == len(tools) and all(
+        tc.get("id") == msg.get("tool_call_id")
+        and tc["function"]["name"] == Relay.name
+        and msg.get("content") == observed["output"]
+        for tc, msg, observed in zip(sent, returned, tools)
+    )
+
+
+def fixture(req, repeat=False):
     """In-memory HTTP stream. Only fixed, non-solution snippets are used."""
     body = json.loads(req.content)
     require(
@@ -140,14 +160,16 @@ def fixture(req):
             tools[-1]["tool_call_id"] == "call_" + str(n), "Tool call routing failed"
         )
         require(
-            ("CMECOUNT 2" if n == 1 else "REUSED 3") in tools[-1]["content"],
+            ("CMECOUNT 2" if n == 1 or repeat else "REUSED 3") in tools[-1]["content"],
             "File access or kernel state failed",
         )
-    if n < 2:
+    if repeat:
+        require(n < 3, "A repeated turn escaped the smoke guard")
+    if n < 2 or repeat:
         code = [
             'import glob\nfiles=glob.glob("*.csv")\nx=sum(bool(open(f,"rb").read(1)) for f in files)\nprint("CMECOUNT",x)',
             'open("/workspace/answer.json","w").write("[1e-1,-0.2,-0.3]")\nprint("REUSED",x+1)',
-        ][n]
+        ][0 if repeat else n]
         delta = {
             "role": "assistant",
             "tool_calls": [
@@ -171,7 +193,11 @@ def fixture(req):
         dict(
             base,
             choices=[
-                dict(index=0, delta={}, finish_reason="tool_calls" if n < 2 else "stop")
+                dict(
+                    index=0,
+                    delta={},
+                    finish_reason="tool_calls" if n < 2 or repeat else "stop",
+                )
             ],
         ),
         dict(
@@ -194,11 +220,17 @@ def set_host(host):
     os.environ["CME_HOST"] = host
 
 
+class PilotPaused(RuntimeError):
+    """Diagnostic stop, never a completed measurement."""
+
+
 def infer(cfg, execute, outdir):
     q, side = cfg["q"], cfg["side"]
     mock = cfg["stage"] == "mock"
     require(cfg["stage"] in ("mock", "smoke", "full"), "Invalid stage")
     require(cfg["model"] == MODEL and cfg["url"] == URL, "Unrecognized destination")
+    repeat = mock and cfg.get("fixture") == "repeat"
+    smoke = cfg["stage"] == "smoke" or repeat or (mock and cfg.get("probe", False))
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
@@ -221,7 +253,11 @@ def infer(cfg, execute, outdir):
         )
 
     http = httpx.Client(
-        transport=httpx.MockTransport(fixture) if mock else None,
+        transport=httpx.MockTransport(
+            (lambda r: fixture(r, repeat=True)) if repeat else fixture
+        )
+        if mock
+        else None,
         event_hooks={"request": [guard]},
         trust_env=False,
         follow_redirects=False,
@@ -233,6 +269,45 @@ def infer(cfg, execute, outdir):
 
     max_calls = LIMIT
 
+    def checkpoint(messages, last=False):
+        if not smoke or not details:
+            return
+        turn = len(details)
+        tools = [t for t in relay.trace if t["request_no"] == turn]
+        if not tools:
+            return
+        # Read only the submitted file. Do not send its contents, the reference
+        # or diagnostics to the model. Multiple tools in one turn are a group.
+        raw = read_file(execute)
+        matched = None if last else feedback_matches(messages, tools)
+        for tool in tools:
+            tool["file_sha"] = sha(raw)
+            tool["outbound_feedback_matches"] = matched
+        trace = dict(messages=messages, final=None, tool_trace=relay.trace)
+        require(mock or key not in json.dumps(trace), "Private data detected")
+        save(outdir / "trace.json", trace)
+        period = cycle_period(relay.trace)
+        if period or matched is False:
+            reason = "feedback_mismatch" if matched is False else "suspected_repetition"
+            # The model can be stateful, so this is a safety pause, not a score.
+            if raw:
+                (outdir / "partial.bin").write_bytes(raw)
+            save(
+                outdir / "pause.json",
+                dict(
+                    reason=reason,
+                    request_count=turn,
+                    cycle_period=period,
+                    file_sha=sha(raw),
+                    stage=cfg["stage"],
+                    side=side,
+                    q=q,
+                ),
+            )
+            raise PilotPaused(
+                f"{reason} in {q}/{side}. Inspect {outdir} before further requests."
+            )
+
     def stream(**kwargs):
         require(not relay.failed, "Sandbox execution failed")
         require(
@@ -241,7 +316,9 @@ def infer(cfg, execute, outdir):
         )
         messages = normalized(kwargs["messages"])
         # Keep tool choice available through the cap, with no extra user turns.
+        checkpoint(messages)
         history[:] = messages
+        relay.request_no = len(details) + 1
         item = {
             "request_no": len(details) + 1,
             "final_only": False,
@@ -312,6 +389,8 @@ def infer(cfg, execute, outdir):
         complete = bool(
             final and final["role"] == "assistant" and not final.get("function_call")
         )
+        # There may be no next stream callback at the cap.
+        checkpoint(history, last=True)
         turn_limit = len(details) == max_calls and not complete
         require(details and (complete or turn_limit), "No complete assistant reply")
         output = final.get("content", "") if complete else ""

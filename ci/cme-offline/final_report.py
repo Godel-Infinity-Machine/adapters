@@ -32,6 +32,10 @@ def checked_rows(stage, meta):
     require(expected == found, "Unexpected or missing trial directories")
     for r, q, side in schedule(stage):
         folder = directory / f"r{r}-{q}-{side}"
+        require(
+            not (folder / "pause.json").exists(),
+            "Diagnostic pause is not a measurement",
+        )
         result = read(folder / "row.json")
         cfg = read(folder / "config.json")
         receipt = read(folder / "answer.json")

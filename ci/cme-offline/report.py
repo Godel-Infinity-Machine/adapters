@@ -101,6 +101,7 @@ def summarize(stage, rows):
         natural_stops={
             s: sum(x["natural_stop"] for x in rows if x["side"] == s) for s in SIDES
         },
+        suspected_cycles=[x["id"] for x in rows if x["cycle_period"]],
         repeated_calls=[x["id"] for x in rows if x["same_args_run"] >= 3],
         repeated_calls_and_outputs=[
             x["id"] for x in rows if x["same_args_and_output_run"] >= 3
