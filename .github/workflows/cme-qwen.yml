@@ -1,39 +1,77 @@
-name: CME Q12 Qwen provider check
+name: CME Q12 Qwen3.5 diagnostic
 on:
   push:
     branches: [cme-spectrumbench-qwen-q012]
 permissions:
   contents: read
+concurrency:
+  group: cme-qwen3-q12
+  cancel-in-progress: false
 jobs:
-  catalog:
-    name: Verify the provider model IDs
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1
+  pair:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Run one Q12 pair with Qwen3.5-397B and no automatic retries'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 45
+    env:
+      HARBOR_TELEMETRY: '0'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      CME_TASKS: '190'
+      CME_MAX_CALLS: '20'
+      CME_HOST: org
+      CME_WORDING: clarified
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/cme-offline
     steps:
-      - name: Check Qwen availability without any generations
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-offline
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Verify Docker and prepare matching inputs without credentials
         env:
-          PROVIDER_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+          CME_ALLOW_DOWNLOAD: '1'
         run: |
-          python -I - <<'PY'
-          import http.client, json, os, ssl, sys
-          key = os.environ.pop("PROVIDER_KEY", "").strip()
-          if not key:
-              sys.exit("Repository key missing.")
-          conn = http.client.HTTPSConnection("api.chatanywhere.org", timeout=25,
-                                           context=ssl.create_default_context())
-          try:
-              conn.request("GET","/v1/models",headers={"Authorization":"Bearer "+key})
-              r = conn.getresponse()
-              print("Catalog HTTP", r.status)
-              if r.status != 200:
-                  sys.exit(2)
-              names = {x.get("id","") for x in json.loads(r.read(3000000))["data"] if isinstance(x,dict)}
-              for model in ("qwen3.5-397b-a17b","qwen3.5-plus","qwen3-235b-a22b-thinking-2507",
-                            "qwen/qwen3-235b-a22b-thinking-2507","qwen3.8-max","qwen4-max"):
-                  print("Qwen catalog", model, "listed" if model in names else "unlisted")
-          except Exception as e:
-              sys.exit(type(e).__name__)
-          finally:
-              conn.close()
-          PY
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          docker buildx version
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          uv venv --python "$(command -v python)" .venv
+          uv pip install -q --python .venv/bin/python -r host.lock
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          .venv/bin/python q12_ci.py prepare
+          .venv/bin/python -m unittest test_paper test_json_transport > "$RUNNER_TEMP/mock-output" 2>&1
+          echo "Offline transport checks passed"
+      - name: Run only Q12 with Qwen-Agent 0.0.34 and the same Qwen3.5 snapshot
+        id: paid
+        env:
+          DIAGNOSTIC_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+          CME_PRIVATE_PROBE: q012
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$DIAGNOSTIC_KEY"
+          export CME_KEY_FILE="$(mktemp "$RUNNER_TEMP/q12.XXXXXXXX")"
+          trap 'rm -f "$CME_KEY_FILE"' EXIT
+          printf '%s' "$DIAGNOSTIC_KEY" > "$CME_KEY_FILE"
+          unset DIAGNOSTIC_KEY
+          .venv/bin/python q12_ci.py pair 2>"$RUNNER_TEMP/q12-stderr"
+      - name: Encrypt numeric results and restricted diagnostics
+        if: always() && steps.paid.outcome != 'skipped' && hashFiles('ci/cme-offline/private-local/protocol.json') != ''
+        run: .venv/bin/python q12_ci.py seal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('ci/cme-offline/q12-results.cms') != ''
+        with:
+          name: q12-diagnostic
+          path: ci/cme-offline/q12-results.cms
+          if-no-files-found: error
+          retention-days: 2

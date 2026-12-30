@@ -3,3 +3,5 @@ source/
 work-*/
 results-*/
 __pycache__/
+private-local/
+q12-results.cms

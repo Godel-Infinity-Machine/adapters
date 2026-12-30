@@ -15,6 +15,7 @@ from pathlib import Path
 
 import bridge
 import httpx2
+from wording import SUFFIX, VARIANT
 from data import (
     BASE,
     PR,
@@ -38,7 +39,7 @@ from data import (
 )
 from report import export, schedule
 
-OUT = BASE / ("results-" + SCOPE)
+OUT = BASE / ("results-" + SCOPE + SUFFIX)
 
 
 def binding():
@@ -76,6 +77,8 @@ def protocol():
         "run.py",
         "report.py",
         "bridge.py",
+        "wording.py",
+        "faults.py",
         "data.py",
         "kernel.py",
         "sources.json",
@@ -110,6 +113,7 @@ def protocol():
         agent="Qwen-Agent Assistant, native tool calls, persistent Jupyter inside Docker",
         harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, same answer.json submission on both sides, no DB or OpenRouter",
         files={f: hashed(BASE / f) for f in files},
+        wording=VARIANT,
         tasks_sha=fingerprint(WORK / "harbor"),
         versions={
             n: importlib.metadata.version(n)

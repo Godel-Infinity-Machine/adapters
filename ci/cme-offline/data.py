@@ -20,13 +20,14 @@ from urllib.request import urlopen
 
 import numpy as np
 import scipy.special
+from wording import VARIANT, SUFFIX, clarify
 
 BASE = Path(__file__).resolve().parent
 SRC = BASE / "source"
 SCOPE = os.getenv("CME_TASKS", "190")
 if SCOPE not in ("19", "190"):
     raise ValueError("CME_TASKS must be 19 or 190")
-WORK = BASE / ("work-" + SCOPE)
+WORK = BASE / ("work-" + SCOPE + SUFFIX)
 M = json.loads((BASE / "sources.json").read_text())
 SUBSET = M["parity"] if SCOPE == "19" else list(M["questions"])
 SMOKE = ["q001", "q012", "q037", "q126", "q190"]
@@ -64,6 +65,8 @@ def read(p):
 def obtain(name):
     p = SRC / name
     digest = M["files"][name]
+    if not p.is_file() and os.getenv("CME_ALLOW_DOWNLOAD") != "1":
+        raise FileNotFoundError(name)
     if not p.is_file():
         if name.startswith("adapter/"):
             url = (
@@ -233,6 +236,8 @@ def prompt(q, side):
             "examples and CSV files. The file must contain only that JSON value.\n"
             "For arrays, keep every position and write `0` for any missing band value."
         )
+        if VARIANT == "clarified":
+            body = clarify(body)
     else:
         require(side == "harbor", "Unknown side")
         body = (WORK / "harbor" / q / "instruction.md").read_text().strip()
@@ -275,6 +280,7 @@ def prepare():
 
         CMESpectrumBenchAdapter(
             dest,
+            task_ids=SUBSET,
             source_dir=SRC,
             split="parity" if SCOPE == "19" else "full",
             overwrite=True,
@@ -287,6 +293,9 @@ def prepare():
     require(sorted(p.name for p in dest.iterdir()) == SUBSET, "Split mismatch")
     for q in SUBSET:
         t = dest / q
+        if VARIANT == "clarified":
+            inst = t / "instruction.md"
+            inst.write_text(clarify(inst.read_text()))
         require(prompt(q, "original") == prompt(q, "harbor"), f"Prompt differs: {q}")
         original = WORK / "original" / q
         if original.exists():

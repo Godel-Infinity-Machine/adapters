@@ -1,6 +1,7 @@
 """Host-side Qwen-Agent bridge for two independent Python/CSV runs."""
 
 import asyncio
+import faults
 import base64
 import json
 import logging
@@ -147,6 +148,7 @@ class Relay(BaseTool):
         self.execute = call
         self.trace = []
         self.failed = False
+        self.on_fault = None
         self.request_no = 0
         self.with_status = False
 
@@ -161,8 +163,10 @@ class Relay(BaseTool):
                 out = out + "\n\n" + item["notice"]
             self.trace.append(item)
             return out
-        except Exception:
+        except Exception as exc:
             self.failed = True
+            if self.on_fault:
+                self.on_fault(exc)
             raise RuntimeError("Sandbox RPC failed") from None
 
 
@@ -334,16 +338,24 @@ def complete_response(client, messages, tools, memory, metrics):
         include={"role", "content", "tool_calls", "refusal", "function_call"},
         exclude_none=True,
     )
-    if (
+    if choice.finish_reason != "length" and (
         "<think>" in (delta.get("content") or "").lower()
         or "</think>" in (delta.get("content") or "").lower()
     ):
         raise RuntimeError("Provider returned unsupported inline format")
+    if choice.finish_reason == "length":
+        # Discard any incomplete tool request before passing it to the parser.
+        delta = {"role": "assistant", "content": delta.get("content", "")}
     memory.append((tuple(t.get("id") for t in delta.get("tool_calls", [])), private))
     calls = delta.get("tool_calls", [])
     require(
         all(
-            t.get("type") == "function" and t.get("id") and t.get("function")
+            t.get("type") == "function"
+            and t.get("id")
+            and t.get("function")
+            and t["function"].get("name") == Relay.name
+            and isinstance(t["function"].get("arguments"), str)
+            and t["function"]["arguments"].strip()
             for t in calls
         )
         and len({t["id"] for t in calls}) == len(calls),
@@ -369,8 +381,24 @@ def complete_response(client, messages, tools, memory, metrics):
 
 
 def infer(cfg, execute, outdir):
+    if cfg.get("stage") == "qwen-diagnostic":
+        import paper_transport
+
+        return paper_transport.run(cfg, execute, outdir)
+    state = {"stage": "setup"}
+    try:
+        return _infer(cfg, execute, outdir, state)
+    except PilotPaused:
+        raise
+    except Exception as exc:
+        faults.record(outdir, state["stage"], exc)
+        raise
+
+
+def _infer(cfg, execute, outdir, state):
     q, side = cfg["q"], cfg["side"]
     mock = cfg["stage"] == "mock"
+    require(mock, "Live inference is disabled in this offline package")
     require(cfg["stage"] in ("mock", "smoke", "full"), "Invalid stage")
     require(cfg["model"] == MODEL and cfg["url"] == URL, "Unrecognized destination")
     repeat = mock and cfg.get("fixture") == "repeat"
@@ -388,6 +416,7 @@ def infer(cfg, execute, outdir):
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
+    relay.on_fault = lambda exc: faults.record(outdir, "tool", exc, relay.request_no)
     relay.with_status = not mock or cfg.get("nonstream_fixture", False)
     llm = TextChatAtOAI(
         {
@@ -476,6 +505,7 @@ def infer(cfg, execute, outdir):
             len(details) < max_calls and time.monotonic() - started < 850,
             "Trial limit reached",
         )
+        state["stage"] = "history"
         messages = normalized(kwargs["messages"])
         # Keep tool choice available through the cap, with no extra user turns.
         if (
@@ -484,6 +514,7 @@ def infer(cfg, execute, outdir):
             and not details[-1]["tool_chunks"]
         ):
             pause("unconsumed_stop", messages, read_file(execute))
+        state["stage"] = "checkpoint"
         checkpoint(messages)
         history[:] = messages
         relay.request_no = len(details) + 1
@@ -505,6 +536,7 @@ def infer(cfg, execute, outdir):
             "legacy_function_chunks": 0,
             "refusal_chunks": 0,
         }
+        state["stage"] = "provider"
         details.append(item)
         save(outdir / "usage.json", details)
         try:
@@ -527,7 +559,9 @@ def infer(cfg, execute, outdir):
                     [complete_response(client, messages, kwargs["tools"], memory, item)]
                 )
             with stream_context as response:
+                pending = []
                 for chunk in response:
+                    state["stage"] = "response"
                     if chunk.model:
                         item["model"] = chunk.model
                         require(
@@ -565,7 +599,10 @@ def infer(cfg, execute, outdir):
                         )
                     if chunk.choices and chunk.choices[0].finish_reason:
                         item["finish"] = chunk.choices[0].finish_reason
-                    yield chunk
+                    pending.append(chunk)
+                # Read the final SSE usage event before classifying an interrupted call.
+                if item["finish"] == "length":
+                    pause("output_limit", messages, read_file(execute))
                 require(
                     item["finish"] in ("stop", "tool_calls", "length")
                     and item["model"],
@@ -581,6 +618,8 @@ def infer(cfg, execute, outdir):
                     pause(reason, messages, read_file(execute))
                 if item["finish"] == "tool_calls" and not item["tool_chunks"]:
                     pause("missing_tool_delta", messages, read_file(execute))
+                state["stage"] = "agent"
+                yield from pending
         except openai.APIStatusError as e:
             raise RuntimeError(
                 f"Provider HTTP {e.status_code}, automatic retries disabled"
@@ -594,6 +633,7 @@ def infer(cfg, execute, outdir):
 
     llm._chat_complete_create = stream
     try:
+        state["stage"] = "agent"
         agent = Assistant(llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT)
         final = None
         for response in agent.run([{"role": "user", "content": text}]):
@@ -609,6 +649,7 @@ def infer(cfg, execute, outdir):
         require(details and (complete or turn_limit), "No complete assistant reply")
         output = final.get("content", "") if complete else ""
         require(isinstance(output, str), "Unexpected assistant format")
+        state["stage"] = "submission"
         answer, digest = collect_file(execute, q, outdir)
         receipt = dict(
             config=cfg,
