@@ -4,12 +4,14 @@ import csv
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
-REVISION = "e0af83a0c85763fc6688778ad60d28bdb3f29365"
+REVISION = "1244f5d8665805c826028721a46f77839e38a452"
 ALL = [f"q{i:03d}" for i in range(1, 191)]
 SPLITS = {"smoke": ["q001", "q012", "q037", "q126", "q190"]}
 SPLITS.update({f"part-{i}": ALL[i::4] for i in range(4)})
@@ -94,6 +96,63 @@ def verify_run(folder, agent, ids):
     return observed
 
 
+def review_checks(tasks):
+    """Separate Q1 checks, never included in control scores. No model inference."""
+    for case in ("codex", "claude-code", "malformed", "broken-reference"):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp) / "q001"
+            shutil.copytree(tasks / "q001", task)
+            install = case in ("codex", "claude-code")
+            if case == "broken-reference":
+                (task / "tests/reference.json").write_text("{")
+            if case == "malformed":
+                (task / "solution/answer.json").write_text("bad")
+            name = "check-" + case
+            cmd = [
+                "harbor",
+                "run",
+                "--env",
+                "docker",
+                "--path",
+                str(task),
+                "--agent",
+                case if install else "oracle",
+                "--max-retries",
+                "0",
+                "--delete",
+                "--quiet",
+                "--jobs-dir",
+                str(OUT),
+                "--job-name",
+                name,
+            ]
+            if install:
+                cmd.append("--install-only")
+            print("+", *cmd, flush=True)
+            result = subprocess.run(cmd, check=False)
+            (trial,) = list((OUT / name).glob("*/result.json"))
+            data = read(trial)
+            error = (data.get("exception_info") or {}).get("exception_type")
+            require(data["config"]["environment"]["type"] == "docker", case)
+            if case == "broken-reference":
+                require(error == "RewardFileNotFoundError", f"{case}: {error}")
+                require(not data.get("verifier_result"), case)
+                require(not list((trial.parent / "verifier").glob("reward.*")), case)
+                print("Broken reference surfaced as RewardFileNotFoundError; no reward")
+            else:
+                require(result.returncode == 0 and error is None, f"{case}: {error}")
+                if install:
+                    require(
+                        data["config"]["install_only"]
+                        and not data.get("verifier_result"),
+                        case,
+                    )
+                    print(f"Q1 {case} install-only passed")
+                else:
+                    require(data["verifier_result"]["rewards"]["reward"] == 0, case)
+                    print("Malformed submission scored zero without an error")
+
+
 def run(group):
     ids = SPLITS[group]
     tasks = Path("datasets/cme-spectrumbench").resolve()
@@ -122,7 +181,11 @@ def run(group):
         require(spec["task"]["name"] == f"cme-spectrumbench/{q}", f"{q}: task name")
         require(spec["verifier"]["environment_mode"] == "separate", f"{q}: verifier")
         require(spec["artifacts"] == ["/workspace/answer.json"], f"{q}: artifacts")
-        require(spec["environment"]["network_mode"] == "no-network", f"{q}: network")
+        require(spec["environment"]["network_mode"] == "public", f"{q}: setup network")
+        for phase in ("agent", "verifier"):
+            require(
+                spec[phase]["network_mode"] == "no-network", f"{q}: {phase} network"
+            )
     print(f"Task policy verified on {len(ids)} tasks", flush=True)
     task_digest = digest(tasks, ids)
     expected = read(Path(__file__).with_name("digests.json"))[group]
@@ -163,6 +226,8 @@ def run(group):
             receipts["oracle"][q]["checksum"] == receipts["nop"][q]["checksum"],
             f"{q}: mismatched task",
         )
+    if group == "smoke":
+        review_checks(tasks)
     (OUT / "verified.json").write_text(json.dumps(receipts, indent=2) + "\n")
     print(
         f"{group}: Docker Oracle {len(ids)}/{len(ids)} full reward, NOP {len(ids)}/{len(ids)} zero, no errors."
