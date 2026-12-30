@@ -1,0 +1,14 @@
+CME-SpectrumBench   PR #151   GitHub Actions run 52684448512
+Adapter 1244f5d8665805c826028721a46f77839e38a452   CI 1a1b8e54
+Harbor 0.31.0   Docker 28.0.4   Offline verification of GitHub archives
+13 unit tests passed. Preflight passed on 5 tasks per agent, counted separately.
+Q1 install-only passed for Codex and Claude Code. No model calls.
+Q1 malformed submission scored 0. Broken reference raised RewardFileNotFoundError.
+
+Control      Completed    Mean reward    Errors    Retries    Separate verifier
+Oracle       190/190        1.000          0          0              190/190
+NOP          190/190        0.000          0          0              190/190
+
+Oracle pass rate 100.0%. All 190 answer files matched the reference bytes.
+All 190 NOP trials had no answer file and received zero reward.
+PASS   6 archive digests, 380 trial rewards and both CI summary files verified.
