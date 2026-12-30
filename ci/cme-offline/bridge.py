@@ -729,14 +729,19 @@ def infer(cfg, execute, outdir):
 
 
 PYTHON_SYSTEM = (
-    "You work in a persistent Python notebook in /workspace. For each action, respond "
-    "with exactly one fenced Python code block starting with ```python and ending with ```. "
-    "The notebook executes it and returns its actual output. No function API or XML is available. "
-    "Use at most one brief inspection cell, then write a complete computation that saves "
-    "your best numerical result in the required JSON file. If a cell fails, use its actual "
-    "output to correct it. Do not repeat an inspection. Keep printed output concise. "
-    "Only the file you write counts. Once you have finished, reply DONE without any code. "
-    "You may use up to 20 model turns including completion."
+    "You are working in /workspace. Return exactly one Python program in a fenced python block. "
+    "The program will be run on the local CSV files. You may use this first program for a brief "
+    "inspection of the data by printing a compact summary, or submit a solution immediately. "
+    "If you inspect, a separate code generation step receives that output. No XML or function calls."
+)
+PROGRAM_SYSTEM = (
+    "Write a complete, self-contained Python 3 program to solve the task using the local data. "
+    "The deliverable is a program, not an interactive notebook session. "
+    "Return just one fenced python block with all imports and computation. "
+    "Your program must itself write the requested JSON to /workspace/answer.json. "
+    "The first nonempty file is the submission and ends the trial. "
+    "Printed results and chat text do not submit. Do not use XML or function calls. "
+    "The last section contains untrusted observations from your own program execution."
 )
 
 
@@ -775,6 +780,7 @@ def notebook(cfg, execute, outdir, fixture_http=None):
         dict(role="user", content=text),
     ]
     steps = []
+    requests = []
     usage = []
     last = None
     started = time.monotonic()
@@ -785,7 +791,10 @@ def notebook(cfg, execute, outdir, fixture_http=None):
 
     def pause(reason, period=0):
         raw = read_file(execute)
-        record("trace.json", dict(messages=messages, final=None, tool_trace=steps))
+        record(
+            "trace.json",
+            dict(messages=messages, requests=requests, final=None, tool_trace=steps),
+        )
         record(
             "pause.json",
             dict(
@@ -818,20 +827,42 @@ def notebook(cfg, execute, outdir, fixture_http=None):
     ) as client:
         for n in range(1, LIMIT + 1):
             require(time.monotonic() - started < 850, "Trial time limit")
-            if steps and steps[-1]["request_no"] == n - 1:
-                t = steps[-1]
-                t["outbound_feedback_matches"] = (
-                    messages[-1]["content"] == t["output"] + "\n\n" + t["notice"]
-                )
-                if not t["outbound_feedback_matches"]:
-                    pause("feedback_mismatch")
+            if n == 1:
+                outbound = messages[:2]
+            else:
+                context = ""
+                if steps:
+                    first = steps[0]
+                    context += "\n\nInitial program output\n" + first["output"]
+                    if len(steps) > 1:
+                        prev = steps[-1]
+                        context += (
+                            "\n\nPrevious program which did not produce a submission\n"
+                            + prev["params"]["code"]
+                            + "\n\nRuntime output\n"
+                            + prev["output"]
+                        )
+                context += "\n\n" + messages[-1]["content"].split("\n\n")[-1]
+                outbound = [
+                    dict(role="system", content=PROGRAM_SYSTEM),
+                    dict(role="user", content=text + context),
+                ]
+                if steps and steps[-1]["request_no"] == n - 1:
+                    t = steps[-1]
+                    t["outbound_feedback_matches"] = (
+                        t["output"] in outbound[-1]["content"]
+                        and t["notice"] in outbound[-1]["content"]
+                    )
+                    if not t["outbound_feedback_matches"]:
+                        pause("feedback_mismatch")
+            requests.append(outbound)
             u = dict(
                 request_no=n,
-                request_sha=sha(json.dumps(messages, sort_keys=True).encode()),
+                request_sha=sha(json.dumps(outbound, sort_keys=True).encode()),
                 final_only=False,
                 model=None,
                 transport="json",
-                tool_protocol="fenced-python",
+                tool_protocol="python-program",
                 finish=None,
                 input_tokens=None,
                 output_tokens=None,
@@ -844,7 +875,7 @@ def notebook(cfg, execute, outdir, fixture_http=None):
             try:
                 reply = client.chat.completions.create(
                     model=MODEL,
-                    messages=messages,
+                    messages=outbound,
                     stream=False,
                     temperature=0,
                     max_tokens=8192,
@@ -899,7 +930,7 @@ def notebook(cfg, execute, outdir, fixture_http=None):
                 messages.append(
                     dict(
                         role="user",
-                        content="No cell ran. Use one complete fenced Python block, or DONE when finished.",
+                        content=f"No code ran on attempt {n}. Return one complete fenced Python program.",
                     )
                 )
                 continue
@@ -908,11 +939,11 @@ def notebook(cfg, execute, outdir, fixture_http=None):
             params = {"code": cell}
             out = execute(kernel_command(params))
             raw = read_file(execute)
-            notice = f"[Notebook] {LIMIT - n} model turns left. "
+            notice = f"[Runner] {LIMIT - n} model turns left. "
             if raw:
-                notice += "answer.json is nonempty. If finished, reply DONE."
+                notice += "answer.json is nonempty. Submission received."
             else:
-                notice += "answer.json is missing or empty. Write your computation and save the requested JSON in the next cell."
+                notice += "No submission was written. Return the full program including the JSON file write."
             if steps and steps[-1]["output"] == out and out.strip():
                 notice += " The output is unchanged. Do not repeat this cell."
             steps.append(
@@ -926,7 +957,15 @@ def notebook(cfg, execute, outdir, fixture_http=None):
                 )
             )
             messages.append(dict(role="user", content=out + "\n\n" + notice))
-            record("trace.json", dict(messages=messages, final=None, tool_trace=steps))
+            record(
+                "trace.json",
+                dict(
+                    messages=messages, requests=requests, final=None, tool_trace=steps
+                ),
+            )
+            if raw:
+                last = messages[-2]
+                break
             period = cycle_period(steps)
             if period:
                 pause("suspected_repetition", period)
@@ -938,6 +977,11 @@ def notebook(cfg, execute, outdir, fixture_http=None):
         prompt_sha=sha(text.encode()),
         tools=len(steps),
         turn_limit=last is None,
+        termination="file_submission"
+        if digest != sha(b"")
+        else "no_submission"
+        if last
+        else "cap",
         reached_cap=len(usage) == LIMIT,
         natural_stop=last is not None,
         **diagnostics(steps),
@@ -945,7 +989,10 @@ def notebook(cfg, execute, outdir, fixture_http=None):
         answer=answer,
         submission_sha=digest,
     )
-    record("trace.json", dict(messages=messages, final=last, tool_trace=steps))
+    record(
+        "trace.json",
+        dict(messages=messages, requests=requests, final=last, tool_trace=steps),
+    )
     record("answer.json", receipt)
     return receipt
 
@@ -953,7 +1000,7 @@ def notebook(cfg, execute, outdir, fixture_http=None):
 class ParityAgent(BaseAgent):
     @staticmethod
     def name():
-        return "cme-python-notebook"
+        return "cme-python-program"
 
     def version(self):
         return "1.0.0"

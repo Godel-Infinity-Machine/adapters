@@ -96,9 +96,11 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
-        tool_protocol="fenced-python",
+        tool_protocol="python-program",
         transport="nonstreaming chat completions without native tools",
         system_prompt=bridge.PYTHON_SYSTEM,
+        program_prompt=bridge.PROGRAM_SYSTEM,
+        termination="First nonempty file. An invalid submission receives zero. No automatic answer extraction.",
         session_feedback="Actual Python output, remaining turns and file presence. No answer validation or hints.",
         empty_response_policy="Pause without a score. Never resend unchanged history.",
         pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",
@@ -106,7 +108,7 @@ def protocol():
         trial_timeout_s=900,
         full=SUBSET,
         smoke=SMOKE,
-        agent="cme-python-notebook 1.0.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
+        agent="cme-python-program 1.0.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
         harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, same answer.json submission on both sides, no DB or OpenRouter",
         files={f: hashed(BASE / f) for f in files},
         tasks_sha=fingerprint(WORK / "harbor"),
@@ -268,7 +270,7 @@ def verify_job(folder, q, digest):
         t["task_name"] == "cme-spectrumbench/" + q
         and not t.get("exception_info")
         and t["task_checksum"]
-        and t["agent_info"]["name"] == "cme-python-notebook"
+        and t["agent_info"]["name"] == "cme-python-program"
         and t["agent_info"]["version"] == "1.0.0",
         "Unexpected trial",
     )

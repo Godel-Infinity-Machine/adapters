@@ -203,7 +203,7 @@ def diagnose():
         require(
             0 < len(usage) <= bridge.LIMIT
             and all(
-                i["transport"] == "json" and i["tool_protocol"] == "fenced-python"
+                i["transport"] == "json" and i["tool_protocol"] == "python-program"
                 for i in usage
             )
             and not any(i["final_only"] for i in usage)

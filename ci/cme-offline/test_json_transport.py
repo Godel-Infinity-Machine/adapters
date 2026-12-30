@@ -279,7 +279,7 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(bridge.dsml_to_nous("done"), ("done", None))
 
     def test_notebook(self):
-        for mode in ("submit", "nofile", "empty", "repeat", "cap"):
+        for mode in ("submit", "nofile", "empty", "repeat", "cap", "program"):
             histories = []
             for side in ("original", "harbor"):
                 sent = []
@@ -292,7 +292,11 @@ class TestTransport(unittest.TestCase):
                     i = len(sent)
                     sent.append(body)
                     if i:
-                        self.assertIn("Notebook", body["messages"][-1]["content"])
+                        self.assertIn("Runner", body["messages"][-1]["content"])
+                        self.assertEqual(len(body["messages"]), 2)
+                        self.assertEqual(
+                            body["messages"][0]["content"], bridge.PROGRAM_SYSTEM
+                        )
                     content = (
                         "```python\nprint("
                         + str(0 if mode == "repeat" else i)
@@ -326,7 +330,8 @@ class TestTransport(unittest.TestCase):
                     if cmd == bridge.READ_COMMAND:
                         return (
                             base64.b64encode(b"[1,-0.2,3]").decode()
-                            if mode == "submit" and executed
+                            if (mode == "submit" and executed)
+                            or (mode == "program" and len(executed) >= 2)
                             else ""
                         )
                     executed.append(cmd)
@@ -348,10 +353,14 @@ class TestTransport(unittest.TestCase):
                     else:
                         row = bridge.notebook(cfg, execute, p, server)
                         self.assertEqual(
-                            row["answer"], [1, -0.2, 3] if mode == "submit" else None
+                            row["answer"],
+                            [1, -0.2, 3] if mode in ("submit", "program") else None,
                         )
                         self.assertEqual(row["natural_stop"], mode != "cap")
-                        self.assertEqual(len(sent), 20 if mode == "cap" else 2)
+                        self.assertEqual(
+                            len(sent),
+                            20 if mode == "cap" else 1 if mode == "submit" else 2,
+                        )
                 histories.append(sent)
             self.assertEqual(*histories)
         self.assertIsNone(bridge.extract_cell("no code"))
