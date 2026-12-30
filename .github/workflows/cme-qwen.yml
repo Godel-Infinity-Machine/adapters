@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Recover the unstarted paired diagnostics with a previous-job guard'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Retry only Q1 and Q37 after the unstarted Actions queue'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -40,13 +40,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$CME_PRIVATE_PROBE" in
-            q001) prior=163530040727 ;;
-            q037) prior=163530040196 ;;
+            q001) prior=163564200866 ;;
+            q037) prior=163564200292 ;;
             *) exit 1 ;;
           esac
           for wait_for_status in {1..18}; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$prior" > "$RUNNER_TEMP/prev-job.json" && jq -e --arg q "$CME_PRIVATE_PROBE" '
-                .run_id == 52827952782 and .name == ("pair (" + $q + ")") and
+                .run_id == 52838023668 and .name == ("pair (" + $q + ")") and
                 .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "skipped") and
                 ((.steps // []) | all(.[]; if .name == "One paired Docker diagnostic with Qwen-Agent 0.0.34" then .conclusion == "skipped" else true end)) and
                 ((.steps // []) | all(.[]; (.name | contains("upload-artifact") | not) or .conclusion == "skipped"))
