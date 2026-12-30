@@ -69,6 +69,8 @@ def checked_rows(stage, meta):
                 x["model"]
                 and x["model"].lower() == bridge.MODEL
                 and x["finish"] in ("stop", "tool_calls", "length")
+                and (x["visible_chars"] > 0 or x["tool_chunks"] > 0)
+                and (x["finish"] != "tool_calls" or x["tool_chunks"] > 0)
                 for x in usage
             ),
             "Missing or incomplete usage trace",

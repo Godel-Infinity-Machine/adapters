@@ -96,6 +96,8 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
+        system_prompt=bridge.SYSTEM_PROMPT,
+        empty_response_policy="Pause without a score. Never resend unchanged history.",
         pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",
         tool_chars_head_tail=[2048, 2048],
         trial_timeout_s=900,

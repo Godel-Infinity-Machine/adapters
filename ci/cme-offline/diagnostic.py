@@ -112,7 +112,15 @@ def diagnose():
             row = {}
             status = read(folder / "pause.json")["reason"]
             require(
-                status in ("suspected_repetition", "feedback_mismatch"),
+                status
+                in (
+                    "suspected_repetition",
+                    "feedback_mismatch",
+                    "empty_stop",
+                    "unconsumed_stop",
+                    "empty_stream",
+                    "missing_tool_delta",
+                ),
                 "Unexpected pause",
             )
         except Exception as exc:
@@ -197,6 +205,10 @@ def diagnose():
             side=side,
             status=status,
             calls=len(usage),
+            wrong_tool_turns=sum("<unregistered>" in t["tool_names"] for t in usage),
+            empty_turns=sum(
+                not t["tool_chunks"] and not t["visible_chars"] for t in usage
+            ),
             tools=len(trace),
             parsed=row.get("parsed"),
             score=row.get("primary"),
