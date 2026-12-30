@@ -728,13 +728,235 @@ def infer(cfg, execute, outdir):
         client.close()
 
 
+PYTHON_SYSTEM = (
+    "You work in a persistent Python notebook in /workspace. For each action, respond "
+    "with exactly one fenced Python code block starting with ```python and ending with ```. "
+    "The notebook executes it and returns its actual output. No function API or XML is available. "
+    "Use at most one brief inspection cell, then write a complete computation that saves "
+    "your best numerical result in the required JSON file. If a cell fails, use its actual "
+    "output to correct it. Do not repeat an inspection. Keep printed output concise. "
+    "Only the file you write counts. Once you have finished, reply DONE without any code. "
+    "You may use up to 20 model turns including completion."
+)
+
+
+def extract_cell(content):
+    cells = re.findall(
+        r"(?ims)^[ \t]*```(?:python|py)[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", content
+    )
+    if len(cells) == 1 and content.count("```") == 2 and cells[0].strip():
+        return cells[0]
+    return None
+
+
+def notebook(cfg, execute, outdir, fixture_http=None):
+    """No provider tools. Model-written Python runs solely in the existing offline container."""
+    q, side = cfg["q"], cfg["side"]
+    offline = cfg["stage"] == "mock"
+    if not offline:
+        require(
+            cfg["stage"] == "smoke"
+            and cfg["repeat"] == 1
+            and q in ("q001", "q012", "q037", "q126", "q190")
+            and os.getenv("CME_PAIR") == q
+            and cfg["model"] == MODEL
+            and cfg["url"] == URL
+            and side in ("original", "harbor")
+            and outdir.resolve() == BASE / "diagnostic" / f"r1-{q}-{side}"
+            and fixture_http is None,
+            "Unexpected experiment context",
+        )
+    else:
+        require(fixture_http is not None, "Offline transport required")
+    key = "offline" if offline else load_key()
+    text = prompt(q, side)
+    messages = [
+        dict(role="system", content=PYTHON_SYSTEM),
+        dict(role="user", content=text),
+    ]
+    steps = []
+    usage = []
+    last = None
+    started = time.monotonic()
+
+    def record(file, obj):
+        require(offline or key not in json.dumps(obj), "Private data detected")
+        save(outdir / file, obj)
+
+    def pause(reason, period=0):
+        raw = read_file(execute)
+        record("trace.json", dict(messages=messages, final=None, tool_trace=steps))
+        record(
+            "pause.json",
+            dict(
+                reason=reason,
+                request_count=len(usage),
+                cycle_period=period,
+                file_sha=sha(raw),
+                stage=cfg["stage"],
+                side=side,
+                q=q,
+            ),
+        )
+        raise PilotPaused(reason)
+
+    def guard(req):
+        require(
+            str(req.url) == URL + "/chat/completions" and req.method == "POST",
+            "Unexpected HTTP destination",
+        )
+
+    client_http = httpx.Client(
+        transport=httpx.MockTransport(fixture_http) if offline else None,
+        event_hooks={"request": [guard]},
+        trust_env=False,
+        follow_redirects=False,
+        timeout=180,
+    )
+    with openai.OpenAI(
+        api_key=key, base_url=URL, timeout=180, max_retries=0, http_client=client_http
+    ) as client:
+        for n in range(1, LIMIT + 1):
+            require(time.monotonic() - started < 850, "Trial time limit")
+            if steps and steps[-1]["request_no"] == n - 1:
+                t = steps[-1]
+                t["outbound_feedback_matches"] = (
+                    messages[-1]["content"] == t["output"] + "\n\n" + t["notice"]
+                )
+                if not t["outbound_feedback_matches"]:
+                    pause("feedback_mismatch")
+            u = dict(
+                request_no=n,
+                request_sha=sha(json.dumps(messages, sort_keys=True).encode()),
+                final_only=False,
+                model=None,
+                transport="json",
+                tool_protocol="fenced-python",
+                finish=None,
+                input_tokens=None,
+                output_tokens=None,
+                visible_chars=0,
+                tool_chunks=0,
+                tool_names=[],
+            )
+            usage.append(u)
+            record("usage.json", usage)
+            try:
+                reply = client.chat.completions.create(
+                    model=MODEL,
+                    messages=messages,
+                    stream=False,
+                    temperature=0,
+                    max_tokens=8192,
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+            except openai.APIStatusError as ex:
+                raise RuntimeError(
+                    f"Provider HTTP {ex.status_code}, automatic retries disabled"
+                ) from None
+            except openai.OpenAIError as ex:
+                raise RuntimeError(
+                    f"Provider {type(ex).__name__}, automatic retries disabled"
+                ) from None
+            require(
+                reply.model.lower() == MODEL and len(reply.choices) == 1,
+                "Returned model ID differs or no choice",
+            )
+            c = reply.choices[0]
+            msg = c.message
+            require(
+                msg.role == "assistant" and not getattr(msg, "reasoning_content", None),
+                "Unexpected reply",
+            )
+            content = msg.content or ""
+            u.update(
+                model=reply.model,
+                finish=c.finish_reason,
+                input_tokens=reply.usage.prompt_tokens if reply.usage else None,
+                output_tokens=reply.usage.completion_tokens if reply.usage else None,
+                visible_chars=len(content.strip()),
+                provider_content_sha=sha(content.encode()),
+            )
+            record("usage.json", usage)
+            if not content.strip():
+                pause("empty_stop" if c.finish_reason == "stop" else "empty_stream")
+            if c.finish_reason not in ("length", "stop") or msg.tool_calls:
+                pause("unsupported_tool_frame")
+            messages.append(dict(role="assistant", content=content))
+            cell = extract_cell(content)
+            if (
+                not cell
+                and c.finish_reason == "stop"
+                and not any(k in content for k in ("```", "<tool_call>", "｜DSML｜"))
+            ):
+                last = messages[-1]
+                break
+            if not cell or c.finish_reason == "length":
+                u.update(rejected_frame=True, tool_names=["<unregistered>"])
+                record("usage.json", usage)
+                if n >= 3 and all(a.get("rejected_frame") for a in usage[-3:]):
+                    pause("unsupported_tool_frame")
+                messages.append(
+                    dict(
+                        role="user",
+                        content="No cell ran. Use one complete fenced Python block, or DONE when finished.",
+                    )
+                )
+                continue
+            u.update(tool_names=["python"], code_sha=sha(cell.encode()))
+            record("usage.json", usage)
+            params = {"code": cell}
+            out = execute(kernel_command(params))
+            raw = read_file(execute)
+            notice = f"[Notebook] {LIMIT - n} model turns left. "
+            if raw:
+                notice += "answer.json is nonempty. If finished, reply DONE."
+            else:
+                notice += "answer.json is missing or empty. Write your computation and save the requested JSON in the next cell."
+            if steps and steps[-1]["output"] == out and out.strip():
+                notice += " The output is unchanged. Do not repeat this cell."
+            steps.append(
+                dict(
+                    request_no=n,
+                    params=params,
+                    output=out,
+                    notice=notice,
+                    file_sha=sha(raw),
+                    outbound_feedback_matches=None,
+                )
+            )
+            messages.append(dict(role="user", content=out + "\n\n" + notice))
+            record("trace.json", dict(messages=messages, final=None, tool_trace=steps))
+            period = cycle_period(steps)
+            if period:
+                pause("suspected_repetition", period)
+    answer, digest = collect_file(execute, q, outdir)
+    receipt = dict(
+        config=cfg,
+        usage=usage,
+        elapsed_s=round(time.monotonic() - started, 2),
+        prompt_sha=sha(text.encode()),
+        tools=len(steps),
+        turn_limit=last is None,
+        reached_cap=len(usage) == LIMIT,
+        natural_stop=last is not None,
+        **diagnostics(steps),
+        text=last["content"] if last else "",
+        answer=answer,
+        submission_sha=digest,
+    )
+    record("trace.json", dict(messages=messages, final=last, tool_trace=steps))
+    record("answer.json", receipt)
+    return receipt
+
+
 class ParityAgent(BaseAgent):
     @staticmethod
     def name():
-        return "cme-qwen"
+        return "cme-python-notebook"
 
     def version(self):
-        return "0.0.34"
+        return "1.0.0"
 
     async def setup(self, environment):
         pass
@@ -773,7 +995,9 @@ class ParityAgent(BaseAgent):
             require(r.return_code == 0, "Docker tool execution failed")
             return tool_reply(r.stdout)
 
-        row = await asyncio.to_thread(infer, cfg, execute, path.parent)
+        row = await asyncio.to_thread(
+            notebook if cfg["stage"] == "smoke" else infer, cfg, execute, path.parent
+        )
         # Harbor independently collects the unmodified agent file.
         for field, token in (
             ("n_input_tokens", "input_tokens"),

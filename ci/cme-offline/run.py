@@ -96,19 +96,17 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
-        invalid_action="Reject invalid DSML without execution. Return tool error within budget. Pause on three consecutive rejected frames.",
-        tool_protocol="nous",
-        dsml="Accept a single complete code_interpreter call with one literal code string. Serialize to Nous and verify byte equality.",
-        session_feedback="Both sides show remaining turns, file presence, repeated outputs, and a save reminder after four turns without a file. No grade or reference is available.",
-        transport="nonstreaming chat completions, single-message adaptation to Qwen-Agent",
-        system_prompt=bridge.SYSTEM_PROMPT,
+        tool_protocol="fenced-python",
+        transport="nonstreaming chat completions without native tools",
+        system_prompt=bridge.PYTHON_SYSTEM,
+        session_feedback="Actual Python output, remaining turns and file presence. No answer validation or hints.",
         empty_response_policy="Pause without a score. Never resend unchanged history.",
         pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",
         tool_chars_head_tail=[2048, 2048],
         trial_timeout_s=900,
         full=SUBSET,
         smoke=SMOKE,
-        agent="Qwen-Agent Assistant, default Nous tool calls, persistent Jupyter inside Docker",
+        agent="cme-python-notebook 1.0.0, model-generated cells in the same Docker Jupyter runtime, no Qwen-Agent decision loop",
         harness="pinned upstream CSV prompts and scorer replay vs Harbor CLI, same answer.json submission on both sides, no DB or OpenRouter",
         files={f: hashed(BASE / f) for f in files},
         tasks_sha=fingerprint(WORK / "harbor"),
@@ -196,7 +194,9 @@ def original(cfg, folder):
         old = signal.signal(signal.SIGALRM, timed_out)
         signal.alarm(900)
         try:
-            bridge.infer(cfg, execute, folder)
+            (bridge.notebook if cfg["stage"] == "smoke" else bridge.infer)(
+                cfg, execute, folder
+            )
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old)
@@ -268,8 +268,8 @@ def verify_job(folder, q, digest):
         t["task_name"] == "cme-spectrumbench/" + q
         and not t.get("exception_info")
         and t["task_checksum"]
-        and t["agent_info"]["name"] == "cme-qwen"
-        and t["agent_info"]["version"] == "0.0.34",
+        and t["agent_info"]["name"] == "cme-python-notebook"
+        and t["agent_info"]["version"] == "1.0.0",
         "Unexpected trial",
     )
     agent_file = paths[0].parent / "artifacts/workspace/answer.json"

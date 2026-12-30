@@ -278,6 +278,87 @@ class TestTransport(unittest.TestCase):
                 bridge.dsml_to_nous(bad)
         self.assertEqual(bridge.dsml_to_nous("done"), ("done", None))
 
+    def test_notebook(self):
+        for mode in ("submit", "nofile", "empty", "repeat", "cap"):
+            histories = []
+            for side in ("original", "harbor"):
+                sent = []
+                executed = []
+
+                def server(req):
+                    body = json.loads(req.content)
+                    self.assertNotIn("tools", body)
+                    self.assertFalse(body["stream"])
+                    i = len(sent)
+                    sent.append(body)
+                    if i:
+                        self.assertIn("Notebook", body["messages"][-1]["content"])
+                    content = (
+                        "```python\nprint("
+                        + str(0 if mode == "repeat" else i)
+                        + ")\n```"
+                    )
+                    if mode == "empty":
+                        content = ""
+                    if i and mode in ("submit", "nofile"):
+                        content = "DONE"
+                    return bridge.httpx.Response(
+                        200,
+                        json=dict(
+                            id="fixture",
+                            model=bridge.MODEL,
+                            object="chat.completion",
+                            created=1,
+                            choices=[
+                                dict(
+                                    index=0,
+                                    message=dict(role="assistant", content=content),
+                                    finish_reason="stop",
+                                )
+                            ],
+                            usage=dict(
+                                prompt_tokens=40, completion_tokens=12, total_tokens=52
+                            ),
+                        ),
+                    )
+
+                def execute(cmd):
+                    if cmd == bridge.READ_COMMAND:
+                        return (
+                            base64.b64encode(b"[1,-0.2,3]").decode()
+                            if mode == "submit" and executed
+                            else ""
+                        )
+                    executed.append(cmd)
+                    return "obs" if mode == "repeat" else str(len(executed))
+
+                cfg = dict(
+                    stage="mock",
+                    q="q126",
+                    side=side,
+                    url=bridge.URL,
+                    model=bridge.MODEL,
+                )
+                with tempfile.TemporaryDirectory() as td:
+                    p = Path(td)
+                    if mode in ("empty", "repeat"):
+                        with self.assertRaises(bridge.PilotPaused):
+                            bridge.notebook(cfg, execute, p, server)
+                        self.assertEqual(len(sent), 1 if mode == "empty" else 3)
+                    else:
+                        row = bridge.notebook(cfg, execute, p, server)
+                        self.assertEqual(
+                            row["answer"], [1, -0.2, 3] if mode == "submit" else None
+                        )
+                        self.assertEqual(row["natural_stop"], mode != "cap")
+                        self.assertEqual(len(sent), 20 if mode == "cap" else 2)
+                histories.append(sent)
+            self.assertEqual(*histories)
+        self.assertIsNone(bridge.extract_cell("no code"))
+        self.assertIsNone(
+            bridge.extract_cell("```python\nprint(1)\n```\n```python\nprint(2)\n```")
+        )
+
     def test_notices(self):
         notice = bridge.tool_status(6, False, [{"output": "sample"}], "sample")
         self.assertIn("identical", notice)
