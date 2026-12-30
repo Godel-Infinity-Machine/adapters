@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import re
 import shlex
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ os.environ["HARBOR_TELEMETRY"] = "0"
 os.environ.pop("OPENAI_LOG", None)
 import httpx2 as httpx
 import openai
-from data import WORK, parse, prompt, read, require, save, sha
+from data import BASE, WORK, parse, prompt, read, require, save, sha
 from harbor.agents.base import BaseAgent
 from qwen_agent.agents import Assistant
 from qwen_agent.agents.fncall_agent import MAX_LLM_CALL_PER_RUN
@@ -27,9 +28,8 @@ from qwen_agent.llm.oai import TextChatAtOAI
 from qwen_agent.tools import BaseTool
 from qwen_agent.tools.code_interpreter import CodeInterpreter
 
-# Offline CI uses an in-process mock transport and never loads provider credentials.
-HOSTS = {"mock": "https://mock.invalid/v1"}
-URL = HOSTS["mock"]
+HOSTS = {"org": "https://api.chatanywhere.org/v1"}
+URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
 MODEL = "deepseek-v4.1-flash-1214"
 require(MAX_LLM_CALL_PER_RUN == LIMIT, "Qwen-Agent imported with a different cap")
 # No model-generated code or paths are interpolated into the collection command.
@@ -64,7 +64,27 @@ for name in ("openai", "httpx2", "httpcore2", "qwen_agent"):
 
 
 def load_key():
-    raise RuntimeError("This offline check has no live provider")
+    require(
+        os.getenv("GITHUB_REPOSITORY") == "Godel-Infinity-Machine/adapters"
+        and os.getenv("GITHUB_REF") == "refs/heads/cme-spectrumbench-two-pair-probe"
+        and os.getenv("GITHUB_RUN_ATTEMPT") == "1"
+        and LIMIT == 12,
+        "Unexpected runner context",
+    )
+    path = Path(os.environ["CME_KEY_FILE"]).resolve()
+    require(
+        path.is_file() and path.stat().st_size <= 512 and not path.is_relative_to(BASE),
+        "Need an external, single-key text file on the local machine",
+    )
+    try:
+        key = path.read_text(encoding="utf-8-sig").strip()
+    except UnicodeError:
+        raise ValueError("The key file must be UTF-8") from None
+    require(
+        re.fullmatch(r"sk-[a-zA-Z0-9._-]{12,}", key),
+        "Expected a single provider key line",
+    )
+    return key
 
 
 def kernel_command(params):
@@ -231,6 +251,16 @@ def infer(cfg, execute, outdir):
     require(cfg["model"] == MODEL and cfg["url"] == URL, "Unrecognized destination")
     repeat = mock and cfg.get("fixture") == "repeat"
     smoke = cfg["stage"] == "smoke" or repeat or (mock and cfg.get("probe", False))
+    if not mock:
+        require(
+            cfg["stage"] == "smoke"
+            and q in ("q001", "q190")
+            and os.environ.get("CME_PAIR") == q
+            and cfg["repeat"] == 1
+            and side in ("original", "harbor")
+            and outdir.resolve() == BASE / "diagnostic" / f"r1-{q}-{side}",
+            "Only the specified two diagnostic pairs may use inference",
+        )
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
