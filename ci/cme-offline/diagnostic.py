@@ -152,6 +152,34 @@ def diagnose():
             error = dict(
                 q=q, side=side, requests=calls, fault=type(exc).__name__, flag=flag
             )
+            detail = getattr(exc, "__context__", None)
+            if isinstance(detail, bridge.openai.APIStatusError):
+                data = str(getattr(detail, "body", None)).lower()
+                error["category"] = next(
+                    (
+                        label
+                        for label, pattern in (
+                            (
+                                "edge-rejection",
+                                r"<!doctype|cloudflare|captcha|access denied",
+                            ),
+                            (
+                                "quota",
+                                r"余额|额度|不足|quota|insufficient|credit|balance|充值",
+                            ),
+                            (
+                                "restricted",
+                                r"restricted|permission|拒绝|禁止|受限|权限|无权",
+                            ),
+                            ("rate", r"rate.limit|并发|频率|限速|过于频繁"),
+                            ("model", r"模型|model"),
+                            ("credentials", r"key|令牌|authorization|认证"),
+                            ("tool", r"tool|function"),
+                        )
+                        if re.search(pattern, data)
+                    ),
+                    "unclassified",
+                )
             save(folder / "failure.json", error)
             print("Diagnostic fault", json.dumps(error), flush=True)
             raise RuntimeError("Diagnostic stopped") from None
