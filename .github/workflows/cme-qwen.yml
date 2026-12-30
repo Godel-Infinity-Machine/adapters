@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Run one Q12 pair with Qwen3.5-397B and no automatic retries'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Include Q12 calibration files and run the unstarted Qwen3.5 pair'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

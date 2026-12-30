@@ -69,7 +69,10 @@ def prepare():
     # Q001 provides the shared verifier module and Q126 checks the signed parser.
     data.SUBSET = ["q001", "q012", "q126"]
     needed = {
-        n for n in data.M["files"] if n.startswith("adapter/") or n.endswith(".py")
+        n
+        for n in data.M["files"]
+        if n.startswith(("adapter/", "client/Spectra/B1_r100_n10_"))
+        or n.endswith(".py")
     }
     for q in data.SUBSET:
         item = data.M["questions"][q]
