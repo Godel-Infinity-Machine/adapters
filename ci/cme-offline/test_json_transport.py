@@ -121,6 +121,112 @@ class TestTransport(unittest.TestCase):
                 self.assertEqual(len(requests), 2 if case == "normal" else bridge.LIMIT)
         return requests
 
+    def test_nous(self):
+        for case in ("stop", "empty", "repeat", "cap"):
+            with self.subTest(case=case):
+                self.assertEqual(self.nous("original", case), self.nous("harbor", case))
+
+    def nous(self, side, case):
+        seen = []
+        done = []
+
+        def server(req):
+            body = json.loads(req.content)
+            self.assertNotIn("tools", body)
+            self.assertFalse(body["stream"])
+            i = len(seen)
+            seen.append(body)
+            msgs = body["messages"]
+            self.assertIn("<tools>", msgs[0]["content"])
+            if i:
+                self.assertEqual(msgs[-1]["role"], "user")
+                self.assertIn("<tool_response>", msgs[-1]["content"])
+                self.assertIn(
+                    f"{bridge.LIMIT - i} model turns left", msgs[-1]["content"]
+                )
+                if case == "repeat" and i == 2:
+                    self.assertIn("identical", msgs[-1]["content"])
+            if case == "empty":
+                content = ""
+            elif case == "stop" and i == 2:
+                content = "done"
+            else:
+                fc = {
+                    "name": "code_interpreter",
+                    "arguments": {
+                        "code": "print(0)" if case == "repeat" else f"print({i})"
+                    },
+                }
+                content = (
+                    "Running Python.\n<tool_call>\n" + json.dumps(fc) + "\n</tool_call>"
+                )
+            return bridge.httpx.Response(
+                200,
+                json=dict(
+                    id="fixture",
+                    model=bridge.MODEL,
+                    object="chat.completion",
+                    created=1,
+                    choices=[
+                        dict(
+                            index=0,
+                            message=dict(role="assistant", content=content),
+                            finish_reason="stop",
+                        )
+                    ],
+                    usage=dict(prompt_tokens=40, completion_tokens=12, total_tokens=52),
+                ),
+            )
+
+        def execute(cmd):
+            if cmd == bridge.READ_COMMAND:
+                return (
+                    base64.b64encode(b"[1,-0.2,3]").decode()
+                    if case == "stop" and len(done) == 2
+                    else ""
+                )
+            done.append(cmd)
+            return "repeat" if case == "repeat" else f"done{len(done)}"
+
+        cfg = dict(
+            stage="mock",
+            nous_fixture=True,
+            probe=True,
+            q="q126",
+            side=side,
+            url=bridge.URL,
+            model=bridge.MODEL,
+        )
+        with (
+            patch.object(bridge, "fixture", server),
+            tempfile.TemporaryDirectory() as td,
+        ):
+            p = Path(td)
+            if case in ("empty", "repeat"):
+                with self.assertRaises(bridge.PilotPaused):
+                    bridge.infer(cfg, execute, p)
+                self.assertEqual(
+                    bridge.read(p / "pause.json")["reason"],
+                    "empty_stop" if case == "empty" else "suspected_repetition",
+                )
+                self.assertEqual(len(seen), 1 if case == "empty" else 3)
+            else:
+                row = bridge.infer(cfg, execute, p)
+                self.assertTrue(
+                    all(
+                        x["tool_protocol"] == "nous" and x["transport"] == "json"
+                        for x in row["usage"]
+                    )
+                )
+                self.assertEqual(row["natural_stop"], case == "stop")
+                self.assertEqual(row["turn_limit"], case == "cap")
+                self.assertEqual(len(done), 2 if case == "stop" else bridge.LIMIT)
+                self.assertEqual(
+                    row["answer"], [1, -0.2, 3] if case == "stop" else None
+                )
+                self.assertEqual(row["usage"][0]["tool_names"], ["code_interpreter"])
+        return seen
+
     def test_notices(self):
         notice = bridge.tool_status(6, False, [{"output": "sample"}], "sample")
         self.assertIn("identical", notice)

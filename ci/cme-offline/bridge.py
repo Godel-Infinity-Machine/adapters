@@ -16,6 +16,7 @@ if LIMIT not in (12, 20):
     raise ValueError("Use the proposed cap (12) or the Qwen-Agent default (20)")
 os.environ["QWEN_AGENT_MAX_LLM_CALL_PER_RUN"] = str(LIMIT)
 os.environ["HARBOR_TELEMETRY"] = "0"
+os.environ["SPECIAL_CODE_MODE"] = "false"
 os.environ.pop("OPENAI_LOG", None)
 import httpx2 as httpx
 import openai
@@ -34,7 +35,8 @@ URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
 MODEL = "deepseek-v4.1-flash-1214"
 # Identical operational instructions for both environments, fixed before a run.
 SYSTEM_PROMPT = (
-    "The only tool is code_interpreter. Call it by that exact name. "
+    "Your only tool is code_interpreter. Use one <tool_call> per turn, then wait for the result. "
+    "Never simulate a tool response. "
     "It runs Python in a persistent kernel in /workspace. Reuse prior variables and outputs. "
     f"You have up to {LIMIT} model turns, including the final response. "
     "Keep inspection brief, then compute and save an initial answer to /workspace/answer.json "
@@ -290,7 +292,7 @@ def complete_response(client, messages, tools):
     reply = client.chat.completions.create(
         model=MODEL,
         messages=messages,
-        tools=tools,
+        **({"tools": tools} if tools else {}),
         stream=False,
         temperature=0,
         max_tokens=8192,
@@ -349,13 +351,18 @@ def infer(cfg, execute, outdir):
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
-    relay.with_status = not mock or cfg.get("nonstream_fixture", False)
+    nous = not mock or cfg.get("nous_fixture", False)
+    relay.with_status = nous or cfg.get("nonstream_fixture", False)
     llm = TextChatAtOAI(
         {
             "model": MODEL,
             "model_server": URL,
             "api_key": "handled-by-transport",
-            "generate_cfg": {"use_raw_api": True, "max_retries": 0},
+            "generate_cfg": {
+                "use_raw_api": not nous,
+                "fncall_prompt_type": "nous",
+                "max_retries": 0,
+            },
         }
     )
     details = []
@@ -418,7 +425,23 @@ def infer(cfg, execute, outdir):
         # Read only the submitted file. Do not send its contents, the reference
         # or diagnostics to the model. Multiple tools in one turn are a group.
         raw = read_file(execute)
-        matched = None if last else feedback_matches(messages, tools)
+        if last:
+            matched = None
+        elif nous:
+            # Nous serializes each Python observation as a tagged user turn.
+            expected = "\n".join(
+                "<tool_response>\n"
+                + t["output"]
+                + "\n\n"
+                + t["notice"]
+                + "\n</tool_response>"
+                for t in tools
+            )
+            matched = (
+                messages[-1]["role"] == "user" and messages[-1]["content"] == expected
+            )
+        else:
+            matched = feedback_matches(messages, tools)
         for tool in tools:
             tool["file_sha"] = sha(raw)
             tool["outbound_feedback_matches"] = matched
@@ -442,6 +465,11 @@ def infer(cfg, execute, outdir):
             details
             and details[-1]["finish"] == "stop"
             and not details[-1]["tool_chunks"]
+            and (
+                not nous
+                or details[-1]["request_sha"]
+                == sha(json.dumps(messages, sort_keys=True).encode())
+            )
         ):
             pause("unconsumed_stop", messages, read_file(execute))
         checkpoint(messages)
@@ -450,8 +478,9 @@ def infer(cfg, execute, outdir):
         item = {
             "request_no": len(details) + 1,
             "transport": "sse"
-            if mock and not cfg.get("nonstream_fixture", False)
+            if mock and not nous and not cfg.get("nonstream_fixture", False)
             else "json",
+            "tool_protocol": "nous" if nous else "native",
             "final_only": False,
             "input_tokens": None,
             "output_tokens": None,
@@ -468,7 +497,7 @@ def infer(cfg, execute, outdir):
         details.append(item)
         save(outdir / "usage.json", details)
         try:
-            if mock and not cfg.get("nonstream_fixture", False):
+            if mock and not nous and not cfg.get("nonstream_fixture", False):
                 # Retain coverage of the legacy stream parser in the original offline suite.
                 stream_context = client.chat.completions.create(
                     model=MODEL,
@@ -481,10 +510,17 @@ def infer(cfg, execute, outdir):
                     extra_body={"thinking": {"type": "disabled"}},
                 )
             else:
+                if nous:
+                    require(
+                        not kwargs.get("tools")
+                        and "code_interpreter" in messages[0]["content"]
+                        and "<tools>" in messages[0]["content"],
+                        "Unexpected tool protocol",
+                    )
                 from contextlib import nullcontext
 
                 stream_context = nullcontext(
-                    [complete_response(client, messages, kwargs["tools"])]
+                    [complete_response(client, messages, kwargs.get("tools"))]
                 )
             with stream_context as response:
                 for chunk in response:
@@ -509,6 +545,17 @@ def infer(cfg, execute, outdir):
                         item["refusal_chunks"] += int(
                             bool(getattr(delta, "refusal", None))
                         )
+                        if nous:
+                            require(
+                                not delta.tool_calls, "Unexpected native tool response"
+                            )
+                            for name in re.findall(
+                                r'<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"',
+                                delta.content or "",
+                            ):
+                                item["tool_names"].append(
+                                    name if name == Relay.name else "<unregistered>"
+                                )
                         for tc in delta.tool_calls or []:
                             item["tool_chunks"] += 1
                             if tc.function and tc.function.name:

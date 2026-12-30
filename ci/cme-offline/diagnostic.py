@@ -201,7 +201,9 @@ def diagnose():
         trace = read(folder / "trace.json")["tool_trace"]
         require(
             0 < len(usage) <= bridge.LIMIT
-            and all(i["transport"] == "json" for i in usage)
+            and all(
+                i["transport"] == "json" and i["tool_protocol"] == "nous" for i in usage
+            )
             and not any(i["final_only"] for i in usage)
             and all(i["model"] and i["model"].lower() == bridge.MODEL for i in usage),
             "Request contract failed",
