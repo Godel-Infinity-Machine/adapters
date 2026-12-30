@@ -4,12 +4,13 @@ on:
     branches: [cme-spectrumbench-qwen-q1-q37]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: cme-qwen3-q1-q37
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check Q1 and Q37 once per side with encrypted diagnostics'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Recover the unstarted paired diagnostics with a previous-job guard'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -32,6 +33,31 @@ jobs:
         shell: bash
         working-directory: ci/cme-offline
     steps:
+      - name: Require the superseded job to be terminal with no model step started
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$CME_PRIVATE_PROBE" in
+            q001) prior=163530040727 ;;
+            q037) prior=163530040196 ;;
+            *) exit 1 ;;
+          esac
+          for wait_for_status in {1..18}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$prior" > "$RUNNER_TEMP/prev-job.json" && jq -e --arg q "$CME_PRIVATE_PROBE" '
+                .run_id == 52827952782 and .name == ("pair (" + $q + ")") and
+                .status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "skipped") and
+                ((.steps // []) | all(.[]; if .name == "One paired Docker diagnostic with Qwen-Agent 0.0.34" then .conclusion == "skipped" else true end)) and
+                ((.steps // []) | all(.[]; (.name | contains("upload-artifact") | not) or .conclusion == "skipped"))
+              ' "$RUNNER_TEMP/prev-job.json" >/dev/null; then
+              echo "No earlier model step started for this pair."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Cannot verify that the previous job ended before model execution."
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           sparse-checkout: |
