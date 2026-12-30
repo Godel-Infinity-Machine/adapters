@@ -19,6 +19,7 @@ os.environ["HARBOR_TELEMETRY"] = "0"
 os.environ.pop("OPENAI_LOG", None)
 import httpx2 as httpx
 import openai
+from openai.types.chat import ChatCompletionChunk
 from data import BASE, WORK, parse, prompt, read, require, save, sha
 from harbor.agents.base import BaseAgent
 from qwen_agent.agents import Assistant
@@ -36,7 +37,9 @@ SYSTEM_PROMPT = (
     "Your only tool is code_interpreter. It runs Python in a persistent kernel in /workspace. "
     "Use the observations from earlier calls. If an inspection already succeeded, "
     "do not repeat it with unchanged inputs. Proceed to the calculation. "
-    "Before finishing, use Python to save the requested JSON value to /workspace/answer.json. "
+    f"You have at most {LIMIT} model turns including your final reply. "
+    "As soon as you have a computed answer, use Python to save the requested JSON value "
+    "to /workspace/answer.json. You can overwrite it if you refine your calculation. "
     "A chat message alone does not submit the file. Once the file is ready, stop calling "
     "tools and return the requested numerical answer."
 )
@@ -77,7 +80,7 @@ def load_key():
         os.getenv("GITHUB_REPOSITORY") == "Godel-Infinity-Machine/adapters"
         and os.getenv("GITHUB_REF") == "refs/heads/cme-spectrumbench-two-pair-probe"
         and os.getenv("GITHUB_RUN_ATTEMPT") == "1"
-        and LIMIT == 12,
+        and LIMIT == 20,
         "Unexpected runner context",
     )
     path = Path(os.environ["CME_KEY_FILE"]).resolve()
@@ -253,6 +256,50 @@ class PilotPaused(RuntimeError):
     """Diagnostic stop, never a completed measurement."""
 
 
+def complete_response(client, messages, tools):
+    """One non-streaming provider response, adapted to the Qwen-Agent delta interface."""
+    reply = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=tools,
+        stream=False,
+        temperature=0,
+        max_tokens=8192,
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+    require(len(reply.choices) == 1, "Expected one model completion")
+    choice = reply.choices[0]
+    msg = choice.message
+    require(msg.role == "assistant", "Unexpected response role")
+    delta = msg.model_dump(exclude_none=True)
+    calls = delta.get("tool_calls", [])
+    require(
+        all(
+            t.get("type") == "function" and t.get("id") and t.get("function")
+            for t in calls
+        )
+        and len({t["id"] for t in calls}) == len(calls),
+        "Malformed tool call in completion",
+    )
+    for n, tc in enumerate(calls):
+        tc["index"] = n
+    # Keep the complete tool IDs, arguments and finish reason. Never infer a missing answer.
+    return ChatCompletionChunk.model_validate(
+        dict(
+            id=reply.id,
+            object="chat.completion.chunk",
+            created=reply.created,
+            model=reply.model,
+            choices=[
+                dict(
+                    index=choice.index, delta=delta, finish_reason=choice.finish_reason
+                )
+            ],
+            usage=reply.usage.model_dump() if reply.usage else None,
+        )
+    )
+
+
 def infer(cfg, execute, outdir):
     q, side = cfg["q"], cfg["side"]
     mock = cfg["stage"] == "mock"
@@ -263,12 +310,12 @@ def infer(cfg, execute, outdir):
     if not mock:
         require(
             cfg["stage"] == "smoke"
-            and q in ("q001", "q190")
+            and q in ("q001", "q012", "q037", "q126", "q190")
             and os.environ.get("CME_PAIR") == q
             and cfg["repeat"] == 1
             and side in ("original", "harbor")
             and outdir.resolve() == BASE / "diagnostic" / f"r1-{q}-{side}",
-            "Only the specified two diagnostic pairs may use inference",
+            "Only the specified five diagnostic pairs may use inference",
         )
     key = "offline" if mock else load_key()
     text = prompt(q, side)
@@ -372,6 +419,9 @@ def infer(cfg, execute, outdir):
         relay.request_no = len(details) + 1
         item = {
             "request_no": len(details) + 1,
+            "transport": "sse"
+            if mock and not cfg.get("nonstream_fixture", False)
+            else "json",
             "final_only": False,
             "input_tokens": None,
             "output_tokens": None,
@@ -388,16 +438,25 @@ def infer(cfg, execute, outdir):
         details.append(item)
         save(outdir / "usage.json", details)
         try:
-            with client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                tools=kwargs["tools"],
-                stream=True,
-                stream_options={"include_usage": True},
-                temperature=0,
-                max_tokens=8192,
-                extra_body={"thinking": {"type": "disabled"}},
-            ) as response:
+            if mock and not cfg.get("nonstream_fixture", False):
+                # Retain coverage of the legacy stream parser in the original offline suite.
+                stream_context = client.chat.completions.create(
+                    model=MODEL,
+                    messages=messages,
+                    tools=kwargs["tools"],
+                    stream=True,
+                    stream_options={"include_usage": True},
+                    temperature=0,
+                    max_tokens=8192,
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+            else:
+                from contextlib import nullcontext
+
+                stream_context = nullcontext(
+                    [complete_response(client, messages, kwargs["tools"])]
+                )
+            with stream_context as response:
                 for chunk in response:
                     if chunk.model:
                         item["model"] = chunk.model

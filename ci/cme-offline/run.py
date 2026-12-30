@@ -96,6 +96,7 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
+        transport="nonstreaming chat completions, single-message adaptation to Qwen-Agent",
         system_prompt=bridge.SYSTEM_PROMPT,
         empty_response_policy="Pause without a score. Never resend unchanged history.",
         pilot_pause="feedback mismatch or three identical cycles of Python inputs, observations and submission fingerprints; no formal early stopping",

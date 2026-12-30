@@ -1,4 +1,4 @@
-"""Two paired diagnostics only. No formal runs, no retries and no raw console output."""
+"""Five fixed diagnostic pairs only. No formal runs, no retries and no raw console output."""
 
 import io
 import json
@@ -12,7 +12,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "diagnostic"
-PAIRS = {"q001": ("original", "harbor"), "q190": ("harbor", "original")}
+PAIRS = {
+    "q001": ("original", "harbor"),
+    "q190": ("harbor", "original"),
+    "q012": ("original", "harbor"),
+    "q037": ("harbor", "original"),
+    "q126": ("original", "harbor"),
+}
 
 
 def collect():
@@ -72,7 +78,7 @@ def diagnose():
 
     q = os.environ["CME_PAIR"]
     require(
-        q in PAIRS and bridge.LIMIT == 12 and run.SCOPE == "190",
+        q in PAIRS and bridge.LIMIT == 20 and run.SCOPE == "190",
         "Bad diagnostics scope",
     )
     require(
@@ -194,7 +200,8 @@ def diagnose():
         usage = read(folder / "usage.json")
         trace = read(folder / "trace.json")["tool_trace"]
         require(
-            0 < len(usage) <= 12
+            0 < len(usage) <= bridge.LIMIT
+            and all(i["transport"] == "json" for i in usage)
             and not any(i["final_only"] for i in usage)
             and all(i["model"] and i["model"].lower() == bridge.MODEL for i in usage),
             "Request contract failed",
@@ -231,7 +238,13 @@ def diagnose():
                 else None
             )
         results.append(summary)
-        print("DIAGNOSTIC", json.dumps(summary, sort_keys=True), flush=True)
+        print(
+            "DIAGNOSTIC",
+            json.dumps(
+                {k: v for k, v in summary.items() if k != "score"}, sort_keys=True
+            ),
+            flush=True,
+        )
         save(OUT / "paired.json", results)
     require(len(results) == 2, "Incomplete pair")
     print("Diagnostic pair recorded. No formal parity.", flush=True)
