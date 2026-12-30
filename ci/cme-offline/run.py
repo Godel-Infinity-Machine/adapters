@@ -96,6 +96,7 @@ def protocol():
         max_tokens=8192,
         max_calls=bridge.LIMIT,
         forced_final_turn=False,
+        session_feedback="Both sides show remaining turns, file presence, repeated outputs, and a save reminder after four turns without a file. No grade or reference is available.",
         transport="nonstreaming chat completions, single-message adaptation to Qwen-Agent",
         system_prompt=bridge.SYSTEM_PROMPT,
         empty_response_policy="Pause without a score. Never resend unchanged history.",

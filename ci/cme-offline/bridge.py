@@ -34,14 +34,13 @@ URL = HOSTS.get(os.environ.get("CME_HOST"), "https://api.chatanywhere.org/v1")
 MODEL = "deepseek-v4.1-flash-1214"
 # Identical operational instructions for both environments, fixed before a run.
 SYSTEM_PROMPT = (
-    "Your only tool is code_interpreter. It runs Python in a persistent kernel in /workspace. "
-    "Use the observations from earlier calls. If an inspection already succeeded, "
-    "do not repeat it with unchanged inputs. Proceed to the calculation. "
-    f"You have at most {LIMIT} model turns including your final reply. "
-    "As soon as you have a computed answer, use Python to save the requested JSON value "
-    "to /workspace/answer.json. You can overwrite it if you refine your calculation. "
-    "A chat message alone does not submit the file. Once the file is ready, stop calling "
-    "tools and return the requested numerical answer."
+    "The only tool is code_interpreter. Call it by that exact name. "
+    "It runs Python in a persistent kernel in /workspace. Reuse prior variables and outputs. "
+    f"You have up to {LIMIT} model turns, including the final response. "
+    "Keep inspection brief, then compute and save an initial answer to /workspace/answer.json "
+    "early, ideally within six turns. Improve the file if needed. "
+    "Do not repeat a completed inspection or print large tables. "
+    "Only the JSON file is scored. After saving the requested value, end with a short final response."
 )
 require(MAX_LLM_CALL_PER_RUN == LIMIT, "Qwen-Agent imported with a different cap")
 # No model-generated code or paths are interpolated into the collection command.
@@ -115,6 +114,29 @@ def tool_reply(text):
     return r["out"]
 
 
+def tool_status(turn, written, previous, output):
+    """State visible to the agent. No evaluation, labels, reference data or inferred solution."""
+    lines = [
+        f"[Session] {LIMIT - turn} model turns left. "
+        + (
+            "answer.json is nonempty."
+            if written
+            else "answer.json is missing or empty."
+        )
+    ]
+    if output.strip() and previous and previous[-1]["output"] == output:
+        lines.append(
+            "The previous Python output was identical. Use existing results and move on."
+        )
+    if written:
+        lines.append("If your submission is complete, finish with a short response.")
+    elif turn >= 4:
+        lines.append(
+            "Use code_interpreter to compute and save your best answer now. You may revise the file."
+        )
+    return "\n".join(lines)
+
+
 class Relay(BaseTool):
     name = CodeInterpreter.name
     description = CodeInterpreter.description
@@ -126,13 +148,18 @@ class Relay(BaseTool):
         self.trace = []
         self.failed = False
         self.request_no = 0
+        self.with_status = False
 
     def call(self, params, **kwargs):
         try:
             out = self.execute(kernel_command(params))
-            self.trace.append(
-                dict(request_no=self.request_no, params=params, output=out)
-            )
+            item = dict(request_no=self.request_no, params=params, output=out)
+            if self.with_status:
+                item["notice"] = tool_status(
+                    self.request_no, bool(read_file(self.execute)), self.trace, out
+                )
+                out = out + "\n\n" + item["notice"]
+            self.trace.append(item)
             return out
         except Exception:
             self.failed = True
@@ -163,7 +190,9 @@ def feedback_matches(messages, tools):
     return len(sent) == len(returned) == len(tools) and all(
         tc.get("id") == msg.get("tool_call_id")
         and tc["function"]["name"] == Relay.name
-        and msg.get("content") == observed["output"]
+        and msg.get("content")
+        == observed["output"]
+        + ("\n\n" + observed["notice"] if "notice" in observed else "")
         for tc, msg, observed in zip(sent, returned, tools)
     )
 
@@ -320,6 +349,7 @@ def infer(cfg, execute, outdir):
     key = "offline" if mock else load_key()
     text = prompt(q, side)
     relay = Relay(execute)
+    relay.with_status = not mock or cfg.get("nonstream_fixture", False)
     llm = TextChatAtOAI(
         {
             "model": MODEL,

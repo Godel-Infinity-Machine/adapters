@@ -26,6 +26,13 @@ class TestTransport(unittest.TestCase):
             self.assertEqual(sum(m["role"] == "user" for m in body["messages"]), 1)
             i = len(requests)
             self.assertLess(i, bridge.LIMIT)
+            if i and case == "cap":
+                self.assertIn(
+                    f"{bridge.LIMIT - i} model turns left",
+                    body["messages"][-1]["content"],
+                )
+                if i >= 4:
+                    self.assertIn("best answer", body["messages"][-1]["content"])
             requests.append(body)
             finish = "stop"
             msg = dict(role="assistant", content=None)
@@ -34,7 +41,13 @@ class TestTransport(unittest.TestCase):
             elif case == "normal" and i == 1:
                 obs = [m for m in body["messages"] if m["role"] == "tool"]
                 self.assertEqual([m["tool_call_id"] for m in obs], ["a0", "b0"])
-                self.assertEqual([m["content"] for m in obs], ["ok1", "ok2"])
+                self.assertEqual(
+                    [m["content"].split("\n\n")[0] for m in obs], ["ok1", "ok2"]
+                )
+                self.assertIn("answer.json is nonempty", obs[-1]["content"])
+                self.assertIn(
+                    f"{bridge.LIMIT - 1} model turns left", obs[-1]["content"]
+                )
                 msg["content"] = "complete"
             else:
                 finish = "tool_calls"
@@ -107,6 +120,17 @@ class TestTransport(unittest.TestCase):
                 )
                 self.assertEqual(len(requests), 2 if case == "normal" else bridge.LIMIT)
         return requests
+
+    def test_notices(self):
+        notice = bridge.tool_status(6, False, [{"output": "sample"}], "sample")
+        self.assertIn("identical", notice)
+        self.assertIn("best answer", notice)
+        self.assertNotIn(
+            "identical", bridge.tool_status(7, True, [{"output": "sample"}], "other")
+        )
+        self.assertNotIn(
+            "best answer", bridge.tool_status(7, True, [{"output": "sample"}], "other")
+        )
 
     def test_pair(self):
         for case in ("normal", "empty", "cap"):
