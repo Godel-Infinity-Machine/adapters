@@ -31,6 +31,15 @@ from qwen_agent.tools.code_interpreter import CodeInterpreter
 HOSTS = {"mock": "https://mock.invalid/v1"}
 URL = HOSTS["mock"]
 MODEL = "deepseek-v4.1-flash-1214"
+# Identical operational instructions for both environments, fixed before a run.
+SYSTEM_PROMPT = (
+    "Your only tool is code_interpreter. It runs Python in a persistent kernel in /workspace. "
+    "Use the observations from earlier calls. If an inspection already succeeded, "
+    "do not repeat it with unchanged inputs. Proceed to the calculation. "
+    "Before finishing, use Python to save the requested JSON value to /workspace/answer.json. "
+    "A chat message alone does not submit the file. Once the file is ready, stop calling "
+    "tools and return the requested numerical answer."
+)
 require(MAX_LLM_CALL_PER_RUN == LIMIT, "Qwen-Agent imported with a different cap")
 # No model-generated code or paths are interpolated into the collection command.
 _READER = """
@@ -269,6 +278,29 @@ def infer(cfg, execute, outdir):
 
     max_calls = LIMIT
 
+    def pause(reason, messages, raw, period=0):
+        # Preserve independently written files without manufacturing an answer.
+        trace = dict(messages=messages, final=None, tool_trace=relay.trace)
+        require(mock or key not in json.dumps(trace), "Private data detected")
+        save(outdir / "trace.json", trace)
+        if raw:
+            (outdir / "partial.bin").write_bytes(raw)
+        save(
+            outdir / "pause.json",
+            dict(
+                reason=reason,
+                request_count=len(details),
+                cycle_period=period,
+                file_sha=sha(raw),
+                stage=cfg["stage"],
+                side=side,
+                q=q,
+            ),
+        )
+        raise PilotPaused(
+            f"{reason} in {q}/{side}. Inspect {outdir} before further requests."
+        )
+
     def checkpoint(messages, last=False):
         if not smoke or not details:
             return
@@ -289,24 +321,7 @@ def infer(cfg, execute, outdir):
         period = cycle_period(relay.trace)
         if period or matched is False:
             reason = "feedback_mismatch" if matched is False else "suspected_repetition"
-            # The model can be stateful, so this is a safety pause, not a score.
-            if raw:
-                (outdir / "partial.bin").write_bytes(raw)
-            save(
-                outdir / "pause.json",
-                dict(
-                    reason=reason,
-                    request_count=turn,
-                    cycle_period=period,
-                    file_sha=sha(raw),
-                    stage=cfg["stage"],
-                    side=side,
-                    q=q,
-                ),
-            )
-            raise PilotPaused(
-                f"{reason} in {q}/{side}. Inspect {outdir} before further requests."
-            )
+            pause(reason, messages, raw, period)
 
     def stream(**kwargs):
         require(not relay.failed, "Sandbox execution failed")
@@ -316,6 +331,12 @@ def infer(cfg, execute, outdir):
         )
         messages = normalized(kwargs["messages"])
         # Keep tool choice available through the cap, with no extra user turns.
+        if (
+            details
+            and details[-1]["finish"] == "stop"
+            and not details[-1]["tool_chunks"]
+        ):
+            pause("unconsumed_stop", messages, read_file(execute))
         checkpoint(messages)
         history[:] = messages
         relay.request_no = len(details) + 1
@@ -326,6 +347,13 @@ def infer(cfg, execute, outdir):
             "output_tokens": None,
             "model": None,
             "finish": None,
+            "request_sha": sha(json.dumps(messages, sort_keys=True).encode()),
+            "visible_chars": 0,
+            "tool_chunks": 0,
+            "tool_names": [],
+            "choice_chunks": 0,
+            "legacy_function_chunks": 0,
+            "refusal_chunks": 0,
         }
         details.append(item)
         save(outdir / "usage.json", details)
@@ -353,6 +381,23 @@ def infer(cfg, execute, outdir):
                             output_tokens=chunk.usage.completion_tokens,
                         )
                     if chunk.choices:
+                        delta = chunk.choices[0].delta
+                        item["choice_chunks"] += 1
+                        item["visible_chars"] += len((delta.content or "").strip())
+                        item["legacy_function_chunks"] += int(
+                            bool(getattr(delta, "function_call", None))
+                        )
+                        item["refusal_chunks"] += int(
+                            bool(getattr(delta, "refusal", None))
+                        )
+                        for tc in delta.tool_calls or []:
+                            item["tool_chunks"] += 1
+                            if tc.function and tc.function.name:
+                                item["tool_names"].append(
+                                    tc.function.name
+                                    if tc.function.name == Relay.name
+                                    else "<unregistered>"
+                                )
                         require(
                             not getattr(
                                 chunk.choices[0].delta, "reasoning_content", None
@@ -367,6 +412,16 @@ def infer(cfg, execute, outdir):
                     and item["model"],
                     "Incomplete model stream",
                 )
+                # FnCallAgent 0.0.34 will ask again on an empty reply with no
+                # appended messages. Never resend that state, even at the cap.
+                if not item["tool_chunks"] and not item["visible_chars"]:
+                    if item["finish"] == "stop":
+                        reason = "empty_stop"
+                    else:
+                        reason = "empty_stream"
+                    pause(reason, messages, read_file(execute))
+                if item["finish"] == "tool_calls" and not item["tool_chunks"]:
+                    pause("missing_tool_delta", messages, read_file(execute))
         except openai.APIStatusError as e:
             raise RuntimeError(
                 f"Provider HTTP {e.status_code}, automatic retries disabled"
@@ -380,7 +435,7 @@ def infer(cfg, execute, outdir):
 
     llm._chat_complete_create = stream
     try:
-        agent = Assistant(llm=llm, function_list=[relay])
+        agent = Assistant(llm=llm, function_list=[relay], system_message=SYSTEM_PROMPT)
         final = None
         for response in agent.run([{"role": "user", "content": text}]):
             if response:

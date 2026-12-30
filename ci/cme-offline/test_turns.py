@@ -101,6 +101,92 @@ class TurnTests(unittest.TestCase):
             )
             self.assertEqual(len(bridge.read(path / "usage.json")), 1)
 
+    def test_empty_stop_never_reissues(self):
+        for side in ("original", "harbor"):
+            for end, expected in [
+                ("stop", "empty_stop"),
+                ("length", "empty_stream"),
+                ("tool_calls", "empty_stream"),
+            ]:
+                seen = []
+
+                def server(req):
+                    body = json.loads(req.content)
+                    seen.append(body)
+                    self.assertEqual(
+                        [
+                            m["content"]
+                            for m in body["messages"]
+                            if m["role"] == "system"
+                        ],
+                        [bridge.SYSTEM_PROMPT],
+                    )
+                    self.assertEqual(len(seen), 1)
+                    base = dict(
+                        id="offline",
+                        model=bridge.MODEL,
+                        created=1,
+                        object="chat.completion.chunk",
+                    )
+                    chunks = [
+                        dict(
+                            base,
+                            choices=[
+                                dict(
+                                    index=0,
+                                    delta=dict(role="assistant", content=""),
+                                    finish_reason=None,
+                                )
+                            ],
+                        ),
+                        dict(
+                            base, choices=[dict(index=0, delta={}, finish_reason=end)]
+                        ),
+                        dict(
+                            base,
+                            choices=[],
+                            usage=dict(
+                                prompt_tokens=3458,
+                                completion_tokens=143,
+                                total_tokens=3601,
+                            ),
+                        ),
+                    ]
+                    return bridge.httpx.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        text="".join("data: " + json.dumps(c) + "\n\n" for c in chunks)
+                        + "data: [DONE]\n\n",
+                    )
+
+                def execute(cmd):
+                    self.assertEqual(cmd, bridge.READ_COMMAND)
+                    return base64.b64encode(b"[1,2,3]").decode()
+
+                with (
+                    tempfile.TemporaryDirectory() as tmp,
+                    patch.object(bridge, "fixture", server),
+                ):
+                    p = Path(tmp)
+                    cfg = dict(
+                        stage="mock",
+                        q="q126",
+                        side=side,
+                        url=bridge.URL,
+                        model=bridge.MODEL,
+                    )
+                    with self.assertRaises(bridge.PilotPaused):
+                        bridge.infer(cfg, execute, p)
+                    self.assertEqual(bridge.read(p / "pause.json")["reason"], expected)
+                    self.assertEqual(len(seen), 1)
+                    self.assertFalse((p / "answer.json").exists())
+                    self.assertEqual((p / "partial.bin").read_bytes(), b"[1,2,3]")
+                    usage = bridge.read(p / "usage.json")
+                    self.assertEqual(len(usage), 1)
+                    self.assertEqual(usage[0]["visible_chars"], 0)
+                    self.assertEqual(usage[0]["output_tokens"], 143)
+                    self.assertEqual(usage[0]["finish"], end)
+
     def test_group_whole_turns(self):
         a = dict(params={"code": "x"}, output="1")
         b = dict(params='{"code":"y"}', output="1")
