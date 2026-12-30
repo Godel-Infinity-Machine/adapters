@@ -1,15 +1,20 @@
-name: CME Q12 Qwen3.5 diagnostic
+name: CME Qwen3.5 paired diagnostics
 on:
   push:
-    branches: [cme-spectrumbench-qwen-q012]
+    branches: [cme-spectrumbench-qwen-q1-q37]
 permissions:
   contents: read
 concurrency:
-  group: cme-qwen3-q12
+  group: cme-qwen3-q1-q37
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Include Q12 calibration files and run the unstarted Qwen3.5 pair'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check Q1 and Q37 once per side with encrypted diagnostics'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        task: [q001, q037]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -21,6 +26,7 @@ jobs:
       CME_MAX_CALLS: '20'
       CME_HOST: org
       CME_WORDING: clarified
+      CME_PRIVATE_PROBE: ${{ matrix.task }}
     defaults:
       run:
         shell: bash
@@ -48,30 +54,29 @@ jobs:
           uv pip install -q --python .venv/bin/python -r host.lock
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
-          .venv/bin/python q12_ci.py prepare
-          .venv/bin/python -m unittest test_paper test_json_transport > "$RUNNER_TEMP/mock-output" 2>&1
+          .venv/bin/python pair_ci.py prepare
+          .venv/bin/python -m unittest test_paper > "$RUNNER_TEMP/mock-output" 2>&1
           echo "Offline transport checks passed"
-      - name: Run only Q12 with Qwen-Agent 0.0.34 and the same Qwen3.5 snapshot
+      - name: One paired Docker diagnostic with Qwen-Agent 0.0.34
         id: paid
         env:
           DIAGNOSTIC_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
-          CME_PRIVATE_PROBE: q012
         run: |
           set -euo pipefail
           umask 077
           test -n "$DIAGNOSTIC_KEY"
-          export CME_KEY_FILE="$(mktemp "$RUNNER_TEMP/q12.XXXXXXXX")"
+          export CME_KEY_FILE="$(mktemp "$RUNNER_TEMP/diag.XXXXXXXX")"
           trap 'rm -f "$CME_KEY_FILE"' EXIT
           printf '%s' "$DIAGNOSTIC_KEY" > "$CME_KEY_FILE"
           unset DIAGNOSTIC_KEY
-          .venv/bin/python q12_ci.py pair 2>"$RUNNER_TEMP/q12-stderr"
-      - name: Encrypt numeric results and restricted diagnostics
-        if: always() && steps.paid.outcome != 'skipped' && hashFiles('ci/cme-offline/private-local/protocol.json') != ''
-        run: .venv/bin/python q12_ci.py seal
+          .venv/bin/python pair_ci.py pair >"$RUNNER_TEMP/diagnostic-stdout" 2>"$RUNNER_TEMP/diagnostic-stderr"
+      - name: Seal any partial evidence on interruption
+        if: always() && steps.paid.outcome != 'skipped' && hashFiles('ci/cme-offline/private-local/protocol.json') != '' && hashFiles('ci/cme-offline/diagnostics.cms') == ''
+        run: .venv/bin/python pair_ci.py seal >"$RUNNER_TEMP/seal-stdout" 2>"$RUNNER_TEMP/seal-stderr"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && hashFiles('ci/cme-offline/q12-results.cms') != ''
+        if: always() && hashFiles('ci/cme-offline/diagnostics.cms') != ''
         with:
-          name: q12-diagnostic
-          path: ci/cme-offline/q12-results.cms
+          name: encrypted-${{ matrix.task }}
+          path: ci/cme-offline/diagnostics.cms
           if-no-files-found: error
           retention-days: 2

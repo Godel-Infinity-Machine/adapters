@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 import bridge
+import private_record
 import httpx2
 from wording import SUFFIX, VARIANT
 from data import (
@@ -200,6 +201,9 @@ def original(cfg, folder):
         signal.alarm(900)
         try:
             bridge.infer(cfg, execute, folder)
+        except BaseException as err:
+            private_record.failure(folder, "Original Docker runner", err)
+            raise
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old)

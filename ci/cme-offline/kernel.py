@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
+import traceback
 from pathlib import Path
 
 ADDRESS = "/tmp/cme-qwen.sock"
@@ -52,15 +53,19 @@ def serve(directory):
                     if not params or len(params) > 60000:
                         raise ValueError
                     result = tool.call(params=params, timeout=30)
+                    full = result
                     if len(result) > 4096:
                         result = (
                             result[:2048]
                             + "\n[tool output truncated]\n"
                             + result[-2048:]
                         )
-                    response = {"out": result}
+                    response = {"out": result, "full_out": full}
                 except Exception as e:
-                    response = {"error": type(e).__name__}
+                    response = {
+                        "error": type(e).__name__,
+                        "traceback": traceback.format_exc(),
+                    }
                 finally:
                     _DOCKER_CONTAINERS.clear()
                 c.sendall(json.dumps(response).encode())
@@ -87,7 +92,7 @@ def query(payload):
         c.connect(ADDRESS)
         c.sendall(payload)
         c.shutdown(socket.SHUT_WR)
-        print(c.makefile("rb").read(300000).decode())
+        print(c.makefile("rb").read().decode())
 
 
 if __name__ == "__main__":

@@ -36,6 +36,9 @@ def safe(name):
 
 
 def record(folder, stage, exc, request=None):
+    from private_record import failure
+
+    failure(folder, stage, exc)
     path = Path(folder) / "fault.json"
     if path.exists():
         return

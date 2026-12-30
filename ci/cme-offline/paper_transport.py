@@ -19,6 +19,7 @@ from bridge import (
 from data import prompt, save, require, sha, BASE, SMOKE
 from trace_audit import cycle_period, diagnostics
 import faults
+from private_record import Recorder
 from wording import VARIANT
 
 PAPER = "qwen/qwen3-235b-a22b-thinking-2507"
@@ -89,20 +90,21 @@ def run(cfg, execute, outdir, fixture=None):
     if not mock:
         require(
             model == RECENT
-            and q == "q012"
+            and q in ("q001", "q037")
             and cfg["repeat"] == 1
-            and os.environ.get("CME_PRIVATE_PROBE") == "q012"
-            and outdir.resolve() == BASE / "private-local" / f"q012-{side}",
+            and os.environ.get("CME_PRIVATE_PROBE") == q
+            and outdir.resolve() == BASE / "private-local" / f"{q}-{side}",
             DISABLED,
         )
-        from q12_ci import local_key
+        from pair_ci import local_key
 
         key = local_key()
     else:
         key = "fixture"
     text = prompt(q, side)
     require(prompt(q, "original") == prompt(q, "harbor"), "Unequal prompts")
-    relay = Relay(execute)
+    recorder = None if mock else Recorder(outdir, execute)
+    relay = Relay(execute if mock else recorder.run)
     relay.on_fault = lambda exc: faults.record(outdir, "tool", exc, relay.request_no)
     # No injected save reminder or synthetic final user turn.
     llm = TextChatAtOAI(
@@ -134,6 +136,8 @@ def run(cfg, execute, outdir, fixture=None):
         if not use:
             return
         prev = use[-1]
+        if recorder:
+            recorder.snapshot(bridge.READ_COMMAND)
         observed = [x for x in relay.trace if x["request_no"] == prev["request_no"]]
         if len(observed) != prev["expected_tools"] or relay.failed:
             pause("tool_dispatch_mismatch")
@@ -192,6 +196,8 @@ def run(cfg, execute, outdir, fixture=None):
             model=model, messages=msgs, stream=False, max_tokens=TOKENS
         )
         position["stage"] = "response"
+        if recorder and response.choices:
+            recorder.reply(event["request_no"], response.choices[0])
         require(
             len(response.choices) == 1 and response.model == model,
             "Unexpected response identity",
@@ -289,6 +295,8 @@ def run(cfg, execute, outdir, fixture=None):
             save(outdir / "http.json", dict(status=exc.status_code))
         raise RuntimeError("Qwen diagnostic failed. Inspect fault.json.") from None
     finally:
+        if recorder:
+            recorder.snapshot_on_error(bridge.READ_COMMAND)
         client.close()
         save(outdir / "usage.json", use)
         events = []

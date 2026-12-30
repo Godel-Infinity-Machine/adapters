@@ -52,7 +52,7 @@ class QwenTests(TestCase):
     def test_refuse_unapproved_endpoint(self):
         cfg = dict(
             stage="qwen-diagnostic",
-            q="q012",
+            q="q037",
             side="original",
             url="https://invalid.example",
             model=p.RECENT,
@@ -64,7 +64,7 @@ class QwenTests(TestCase):
     def test_no_live_default(self):
         cfg = dict(
             stage="qwen-diagnostic",
-            q="q012",
+            q="q037",
             side="original",
             model=p.RECENT,
             url=p.TARGETS[p.RECENT],
@@ -104,7 +104,7 @@ class QwenTests(TestCase):
 
                 cfg = dict(
                     stage="mock",
-                    q="q012",
+                    q="q037",
                     side="original",
                     url=p.TARGETS[p.RECENT],
                     model=p.RECENT,
@@ -123,7 +123,7 @@ class QwenTests(TestCase):
                 self.assertNotIn("private-marker", json.dumps(read(d / "usage.json")))
 
     def test_catalog_no_silent_substitution(self):
-        from q12_ci import preflight
+        from pair_ci import preflight
 
         with patch.object(
             bridge.httpx.Client,

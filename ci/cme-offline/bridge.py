@@ -2,6 +2,7 @@
 
 import asyncio
 import faults
+import private_record
 import base64
 import json
 import logging
@@ -47,13 +48,21 @@ require(MAX_LLM_CALL_PER_RUN == LIMIT, "Qwen-Agent imported with a different cap
 # No model-generated code or paths are interpolated into the collection command.
 _READER = """
 import base64, json, os, stat
+path='/workspace/answer.json'
+try:
+    st=os.lstat(path)
+    state={'exists':True,'regular':stat.S_ISREG(st.st_mode),'size':st.st_size}
+except FileNotFoundError:
+    state={'exists':False}
+except OSError as exc:
+    state={'exists':None,'errno':exc.errno}
 try:
     fd=os.open('/workspace/answer.json',os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
     with os.fdopen(fd,'rb') as f:
         raw=f.read(65537) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
 except OSError:
     raw=b''
-print(json.dumps({'out':base64.b64encode(raw).decode()}))
+print(json.dumps({'out':base64.b64encode(raw).decode(), 'state':state}))
 """
 READ_COMMAND = ["python", "-I", "-c", _READER]
 
@@ -107,12 +116,16 @@ def kernel_command(params):
 
 def tool_reply(text):
     r = json.loads(text)
-    require("error" not in r and isinstance(r.get("out"), str), "Kernel failure")
+    if "error" in r:
+        raise RuntimeError(r.get("traceback") or "Kernel failure")
+    require(isinstance(r.get("out"), str), "Kernel failure")
+    if "state" in r:
+        return private_record.FileBytes(r["out"], r["state"])
     require(
         "The code interpreter encountered an unexpected error." not in r["out"],
         "Jupyter execution failed",
     )
-    return r["out"]
+    return private_record.Observation(r["out"], r.get("full_out", r["out"]))
 
 
 def tool_status(turn, written, previous, output):
@@ -384,7 +397,11 @@ def infer(cfg, execute, outdir):
     if cfg.get("stage") == "qwen-diagnostic":
         import paper_transport
 
-        return paper_transport.run(cfg, execute, outdir)
+        try:
+            return paper_transport.run(cfg, execute, outdir)
+        except BaseException as err:
+            private_record.failure(outdir, "Qwen transport", err)
+            raise
     state = {"stage": "setup"}
     try:
         return _infer(cfg, execute, outdir, state)
@@ -690,6 +707,13 @@ class ParityAgent(BaseAgent):
 
     async def run(self, instruction, environment, context):
         path = Path(os.environ["CME_CONFIG"])
+        try:
+            return await self._tracked(instruction, environment, context, path)
+        except BaseException as err:
+            private_record.failure(path.parent, "Harbor agent", err)
+            raise
+
+    async def _tracked(self, instruction, environment, context, path):
         cfg = read(path)
         q = cfg["q"]
         require(
