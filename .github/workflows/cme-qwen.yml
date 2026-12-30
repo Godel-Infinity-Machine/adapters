@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   catalog:
+    name: Verify the provider model IDs
     if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 3
