@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 import sys
 
-BRANCH = "cme-round1-flash-1800-dec31"
-MESSAGE = "Start CME round one once with 15 pilot pairs and 175 conditional pairs"
+BRANCH = "cme-round1-resume-52978632062"
+MESSAGE = "Continue CME round one once from 52978632062 with missing slots only"
 CORE = (1, 12, 37, 126, 190)
 FIRST = (126, 1, 12, 37, 190, 73, 120, 25, 33, 44, 56, 87, 109, 137, 163)
 PILOT = tuple(f"q{i:03d}" for i in FIRST)
@@ -36,18 +36,30 @@ def order(q):
     return SIDES if ALL.index(q) % 2 == 0 else SIDES[::-1]
 
 
+# 1..70 plus the out-of-range pilot questions were completed, except Q63 Harbor.
+CARRIED = tuple(sorted(q for q in ALL if (int(q[1:]) <= 70 or q in PILOT) and q != "q063"))
+PENDING = tuple(q for q in REST if q not in CARRIED)
+BASE = "7771d630d5adbf4bb5a9dad036e67f171e45c44e"
+
+
+def pending_sides(q):
+    require(q in PENDING, "Not a missing pair")
+    return ("harbor",) if q == "q063" else order(q)
+
+
 def invocation(q, side):
     require(os.environ["GITHUB_REPOSITORY"] == "Godel-Infinity-Machine/adapters"
             and os.environ["GITHUB_REF"] == "refs/heads/" + BRANCH
             and os.environ["GITHUB_EVENT_NAME"] == "push"
             and os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Not the single authorized push")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    require(event["head_commit"]["message"] == MESSAGE and event["after"] == os.environ["GITHUB_SHA"],
+    require(event["before"] == BASE and event["head_commit"]["message"] == MESSAGE and event["after"] == os.environ["GITHUB_SHA"],
             "Unexpected trigger")
     stage = os.environ["CME_BATCH"]
     require(q == os.environ["CME_QUESTION"] and q in plan()[stage] and side in SIDES,
             "Question outside authorized batch")
-    require(stage == "pilot" or os.environ.get("CME_RELEASE") == "yes", "Pilot did not pass")
+    require(stage == "rest" and os.environ.get("CME_RELEASE") == "yes", "Resume not released")
+    require(side in pending_sides(q), "Refusing to repeat an existing slot")
 
 
 def timeout(row):
@@ -79,6 +91,41 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def closed_at_deadline(row, call):
+    """A local downstream disconnect after the agent deadline is still a timeout.
+
+    Require a real HTTP 200 SSE stream, no upstream error, and evidence from the
+    downstream write. Never accept an early disconnect or a provider-side reset.
+    """
+    if not timeout(row) or call.get("http") != 200:
+        return False
+    start, duration = call.get("started_s"), call.get("elapsed")
+    if not (isinstance(start, (int, float)) and 0 <= start < 1800 and
+            isinstance(duration, (int, float)) and duration > 0 and start + duration >= 1800):
+        return False
+    events = call.get("events", {})
+    counts = events.get("counts", {})
+    trace = call.get("error") or ""
+    return (call.get("status") in (None, "completed") and
+            counts.get("response.created") == 1 and not call.get("unparsed_data") and
+            not any(counts.get(k) for k in ("response.failed", "response.incomplete", "error")) and
+            "self.wfile.write(line)" in trace and
+            trace.strip().splitlines()[-1].startswith(("ConnectionResetError:", "BrokenPipeError:")))
+
+
+def valid_exchange(row, i, c):
+    if not (c.get("attempted") and c.get("http") == 200 and c.get("effort") == "high"
+            and c["max_output_provided_by_cli"] is None and c.get("incoming_body_sha")
+            and c["incoming_body_sha"] == c.get("outgoing_body_sha")
+            and not any(c.get(k) for k in ("api_error", "response_error", "observer_error"))):
+        return False
+    complete = (c.get("status") == "completed" and c.get("model") == "deepseek-flash"
+                and c.get("usage") and not c.get("error"))
+    return bool(complete or (0 < i == len(row["calls"]) - 1 and
+                             c.get("model") in (None, "deepseek-flash") and
+                             closed_at_deadline(row, c)))
+
+
 def certify(record):
     """Reject provider, infrastructure, scorer, timing and provenance failures."""
     q = record["question"]
@@ -90,12 +137,8 @@ def certify(record):
             and record["model"] == "deepseek-flash" and record["codex"] == "0.177.4"
             and record["runtime"] == "974b8743b00bfc78c0d733748bd516eb9d56d9de", "Configuration drift")
     calls = row["calls"]
-    require(calls and all(c.get("attempted") and c.get("http") == 200 and
-            c.get("status") == "completed" and c.get("model") == "deepseek-flash"
-            and c.get("usage") and c.get("effort") == "high" and c["max_output_provided_by_cli"] is None
-            and c.get("incoming_body_sha") and c["incoming_body_sha"] == c.get("outgoing_body_sha")
-            and not any(c.get(k) for k in ("error", "api_error", "response_error", "observer_error"))
-            for c in calls), "API, rate limit, transport or request error")
+    require(calls and all(valid_exchange(row, i, c) for i, c in enumerate(calls)),
+            "API, rate limit, transport or request error")
     require(set(row["wire"]) == {"model", "instructions", "tools", "reasoning", "user", "developer"},
             "Missing request metadata")
     clock = row["clock"]

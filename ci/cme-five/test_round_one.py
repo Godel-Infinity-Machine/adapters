@@ -102,15 +102,15 @@ class Gate(unittest.TestCase):
     def test_refuse_reruns_and_unreleased_rest(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/"event.json"
-            path.write_text(json.dumps({"head_commit": {"message": r.MESSAGE}, "after": "a"}))
+            path.write_text(json.dumps({"before": r.BASE, "head_commit": {"message": r.MESSAGE}, "after": "a"}))
             with patch.dict(os.environ, GITHUB_REPOSITORY="Godel-Infinity-Machine/adapters",
                             GITHUB_REF="refs/heads/" + r.BRANCH, GITHUB_EVENT_NAME="push",
                             GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="a", GITHUB_EVENT_PATH=str(path),
-                            CME_QUESTION="q002", CME_BATCH="rest", CME_RELEASE="no"):
+                            CME_QUESTION="q071", CME_BATCH="rest", CME_RELEASE="no"):
                 with self.assertRaises(ValueError):
-                    r.invocation("q002", "original")
+                    r.invocation("q071", "original")
                 os.environ["CME_RELEASE"] = "yes"
-                r.invocation("q002", "original")
+                r.invocation("q071", "original")
                 os.environ["GITHUB_RUN_ATTEMPT"] = "2"
                 with self.assertRaises(ValueError):
-                    r.invocation("q002", "original")
+                    r.invocation("q071", "original")
