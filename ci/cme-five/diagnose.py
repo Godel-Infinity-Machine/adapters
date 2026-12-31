@@ -199,8 +199,7 @@ async def run(record,secret):
     if LIVE:
         row = record["rows"][0]
         row["cutoffs"] = plan.checkpoints(row)
-        verified = plan.certify(record)
-        (ROOT/"verified.json").write_text(json.dumps(verified))
+        plan.record_result(record, ROOT)
     if not LIVE:
         p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete fixture")
         p.require(all(len(x["calls"])==1 and not x["exists"] and x["reward"]==0 for x in record["rows"]),"Unexpected fixture result")

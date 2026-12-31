@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 import sys
 
-BRANCH = "cme-round1-resume-52978632062"
-MESSAGE = "Continue CME round one once from 52978632062 with missing slots only"
+BRANCH = "cme-round1-recover-53025978391"
+MESSAGE = "Complete 186 missing CME round one slots once from 53025978391"
 CORE = (1, 12, 37, 126, 190)
 FIRST = (126, 1, 12, 37, 190, 73, 120, 25, 33, 44, 56, 87, 109, 137, 163)
 PILOT = tuple(f"q{i:03d}" for i in FIRST)
@@ -36,15 +36,21 @@ def order(q):
     return SIDES if ALL.index(q) % 2 == 0 else SIDES[::-1]
 
 
-# 1..70 plus the out-of-range pilot questions were completed, except Q63 Harbor.
-CARRIED = tuple(sorted(q for q in ALL if (int(q[1:]) <= 70 or q in PILOT) and q != "q063"))
+# Fixed partition from the first two runs. The two interrupted Originals
+# are the only sides eligible for replacement within otherwise started pairs.
+FIRST_SHA = "7771d630d5adbf4bb5a9dad036e67f171e45c44e"
+BASE = "cd16f7884e85158941de94ab84751455e24c2807"
+INITIAL = tuple(sorted(q for q in ALL if (int(q[1:]) <= 70 or q in PILOT) and q != "q063"))
+SECOND = tuple(f"q{i:03d}" for i in (
+    63, 71, 74, 75, 76, 77, 78, 79, 80, 81, 84, 85, 90, 93, 96, 97, 100, 106, 107))
+CARRIED = INITIAL + SECOND
+PARTIAL = ("q072", "q094")
 PENDING = tuple(q for q in REST if q not in CARRIED)
-BASE = "7771d630d5adbf4bb5a9dad036e67f171e45c44e"
 
 
 def pending_sides(q):
     require(q in PENDING, "Not a missing pair")
-    return ("harbor",) if q == "q063" else order(q)
+    return ("original",) if q in PARTIAL else order(q)
 
 
 def invocation(q, side):
@@ -113,11 +119,17 @@ def closed_at_deadline(row, call):
             trace.strip().splitlines()[-1].startswith(("ConnectionResetError:", "BrokenPipeError:")))
 
 
-def valid_exchange(row, i, c):
+def valid_request(c):
     if not (c.get("attempted") and c.get("http") == 200 and c.get("effort") == "high"
             and c["max_output_provided_by_cli"] is None and c.get("incoming_body_sha")
             and c["incoming_body_sha"] == c.get("outgoing_body_sha")
             and not any(c.get(k) for k in ("api_error", "response_error", "observer_error"))):
+        return False
+    return True
+
+
+def valid_exchange(row, i, c):
+    if not valid_request(c):
         return False
     complete = (c.get("status") == "completed" and c.get("model") == "deepseek-flash"
                 and c.get("usage") and not c.get("error"))
@@ -126,8 +138,7 @@ def valid_exchange(row, i, c):
                              closed_at_deadline(row, c)))
 
 
-def certify(record):
-    """Reject provider, infrastructure, scorer, timing and provenance failures."""
+def checked_row(record):
     q = record["question"]
     require(q in ALL and record["mode"] == "pair" and len(record["rows"]) == 1, "Wrong scope")
     row = record["rows"][0]
@@ -136,13 +147,55 @@ def certify(record):
     require(record["timeout_sec"] == 1800 and record["catalog_sha"] == PROFILE
             and record["model"] == "deepseek-flash" and record["codex"] == "0.177.4"
             and record["runtime"] == "974b8743b00bfc78c0d733748bd516eb9d56d9de", "Configuration drift")
-    calls = row["calls"]
-    require(calls and all(valid_exchange(row, i, c) for i, c in enumerate(calls)),
-            "API, rate limit, transport or request error")
     require(set(row["wire"]) == {"model", "instructions", "tools", "reasoning", "user", "developer"},
             "Missing request metadata")
     clock = row["clock"]
     require(clock["limit_s"] == 1800 and clock["elapsed_s"] > 0 and clock["samples"], "Clock unavailable")
+    return row
+
+
+def interrupted_stream(row):
+    """Recognize only a truncated upstream HTTP 200 SSE read. Never award credit."""
+    calls = row["calls"]
+    if not calls or not all(valid_exchange(row, i, c) for i, c in enumerate(calls[:-1])):
+        return False
+    c = calls[-1]
+    clock = row["clock"]
+    trace = c.get("error") or ""
+    events = c.get("events", {})
+    counts = events.get("counts", {})
+    return (row["state"] == "unscored" and row.get("error") and row["reward"] is None
+            and not row.get("natural") and not timeout(row)
+            and valid_request(c) and c.get("status") is None and not c.get("usage")
+            and not c.get("unparsed_data") and not events.get("terminal")
+            and counts.get("response.created") == 1
+            and not any(counts.get(k) for k in
+                        ("response.completed", "response.failed", "response.incomplete", "error"))
+            and "resp.iter_lines()" in trace and "self.wfile.write(line)" not in trace
+            and trace.strip().splitlines()[-1].startswith("httpx.RemoteProtocolError:")
+            and "incomplete chunked read" in trace.strip().splitlines()[-1]
+            and 0 <= c["started_s"] < 1800 and c["elapsed"] > 0
+            and c["started_s"] + c["elapsed"] < 1800 and clock["elapsed_s"] < 1800)
+
+
+def record_result(record, folder):
+    row = checked_row(record)
+    if interrupted_stream(row):
+        record["transport_failure"] = "incomplete_chunked_read"
+        marker = dict(slot=record["slot"], reason=record["transport_failure"],
+                      match=digest([record["inputs"], row["wire"]]))
+        (folder / "interrupted.json").write_text(json.dumps(marker))
+        return
+    (folder / "verified.json").write_text(json.dumps(certify(record)))
+
+
+def certify(record):
+    """Reject provider, infrastructure, scorer, timing and provenance failures."""
+    row = checked_row(record)
+    side, clock = row["side"], row["clock"]
+    calls = row["calls"]
+    require(calls and all(valid_exchange(row, i, c) for i, c in enumerate(calls)),
+            "API, rate limit, transport or request error")
     done = row["state"] == "finished"
     if done:
         require(row["natural"] and clock["returned"] and not row.get("error"), "Unclean finish")

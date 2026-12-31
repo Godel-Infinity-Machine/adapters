@@ -1,7 +1,7 @@
-name: CME Flash round one continuation
+name: CME Flash round one recovery
 on:
   push:
-    branches: [cme-round1-resume-52978632062]
+    branches: [cme-round1-recover-53025978391]
     paths: [".github/workflows/cme-round-one.yml"]
 permissions:
   contents: read
@@ -17,7 +17,7 @@ env:
   PYTHONUNBUFFERED: '1'
 jobs:
   prepare:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.before == '7771d630d5adbf4bb5a9dad036e67f171e45c44e' && github.event.head_commit.message == 'Continue CME round one once from 52978632062 with missing slots only'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.before == 'cd16f7884e85158941de94ab84751455e24c2807' && github.event.head_commit.message == 'Complete 186 missing CME round one slots once from 53025978391'
     outputs:
       questions: ${{ steps.review.outputs.questions }}
       release: ${{ steps.review.outputs.release }}
@@ -30,12 +30,12 @@ jobs:
           persist-credentials: false
       - name: Offline safeguards and slot partition
         working-directory: ci/cme-five
-        run: python3 -m unittest -q test_resume test_events
+        run: python3 -m unittest -b -q test_resume test_events test_round_one
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: '52978632062'
-          pattern: check-q*
+          run-id: '53025978391'
+          pattern: check-*
           path: previous
           merge-multiple: false
       - name: Check old receipts against the offline audit and release missing slots
@@ -43,12 +43,12 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/cme-five/resume.py plan previous >> "$GITHUB_OUTPUT"
-          echo 'Validated 77 earlier pairs. Retaining the Q63 Original timeout. 225 remaining slots.'
+          echo 'Validated 96 pairs plus Q72 and Q94 Harbor. Preserving 194 records. 186 missing sides.'
       - name: Preserve the verified earlier receipts for final validation
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: check-previous
-          path: previous.json
+          name: check-history
+          path: history.json
           if-no-files-found: error
           retention-days: 14
   remaining:
@@ -57,7 +57,7 @@ jobs:
     if: github.run_attempt == 1 && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'yes'
     strategy:
       fail-fast: false
-      # Let GitHub schedule up to the available standard runner capacity.
+      max-parallel: 20
       matrix:
         batch: [rest]
         question: ${{ fromJSON(needs.prepare.outputs.questions) }}
@@ -72,7 +72,7 @@ jobs:
         shell: bash
         working-directory: ci/cme-five
     steps:
-      - name: Do not start new pairs after a failed job
+      - name: Block new pairs after a hard failure or cancellation
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: ${{ github.workspace }}
@@ -121,11 +121,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          sides=$("$PAIRED_PYTHON" resume.py sides "$CME_QUESTION")
           for side in $sides; do
             CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/fixture-$side" 2>&1
           done
-      - name: Run each side once using official Flash
+      - name: Run pending sides once using official Flash
         env:
           DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
@@ -158,9 +158,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   finish:
-    needs: remaining
+    needs: [prepare, remaining]
     runs-on: ubuntu-24.04
-    if: github.run_attempt == 1 && needs.remaining.result == 'success'
+    if: always() && !cancelled() && github.run_attempt == 1 && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'yes'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -172,4 +172,9 @@ jobs:
           path: receipts
           merge-multiple: false
       - name: Verify the single complete round and stop
-        run: python3 ci/cme-five/resume.py finish receipts
+        env:
+          MATRIX_RESULT: ${{ needs.remaining.result }}
+        run: |
+          set -euo pipefail
+          python3 ci/cme-five/resume.py finish receipts
+          test "$MATRIX_RESULT" = success

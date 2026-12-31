@@ -106,11 +106,11 @@ class Gate(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_REPOSITORY="Godel-Infinity-Machine/adapters",
                             GITHUB_REF="refs/heads/" + r.BRANCH, GITHUB_EVENT_NAME="push",
                             GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="a", GITHUB_EVENT_PATH=str(path),
-                            CME_QUESTION="q071", CME_BATCH="rest", CME_RELEASE="no"):
+                            CME_QUESTION="q082", CME_BATCH="rest", CME_RELEASE="no"):
                 with self.assertRaises(ValueError):
-                    r.invocation("q071", "original")
+                    r.invocation("q082", "original")
                 os.environ["CME_RELEASE"] = "yes"
-                r.invocation("q071", "original")
+                r.invocation("q082", "original")
                 os.environ["GITHUB_RUN_ATTEMPT"] = "2"
                 with self.assertRaises(ValueError):
-                    r.invocation("q071", "original")
+                    r.invocation("q082", "original")

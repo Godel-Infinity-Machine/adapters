@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import round_one as r
 import resume
-from test_round_one import case
+from test_round_one import case, rows
 
 
 def interrupted():
@@ -57,8 +57,8 @@ class Resume(unittest.TestCase):
             r.certify(x)
 
     def test_guard_and_order(self):
-        self.assertEqual(len(resume.missing()),113)
-        self.assertEqual(r.pending_sides("q063"),("harbor",))
+        self.assertEqual(len(resume.missing()), 94)
+        self.assertEqual(len(r.CARRIED), 96)
         for q in r.CARRIED:
             with self.assertRaises(ValueError):
                 r.pending_sides(q)
@@ -71,28 +71,79 @@ class Resume(unittest.TestCase):
                             GITHUB_REF="refs/heads/"+r.BRANCH, CME_RELEASE="yes"):
                 visited = set()
                 for q in resume.missing():
-                    os.environ["CME_QUESTION"]=q
+                    os.environ["CME_QUESTION"] = q
                     for s in r.pending_sides(q):
-                        r.invocation(q,s)
+                        r.invocation(q, s)
                         visited.add((q,s))
-                self.assertEqual(len(visited),225)
-                for q,s in (("q063","original"),("q070","original"),("q126","harbor")):
-                    os.environ["CME_QUESTION"]=q
+                self.assertEqual(len(visited), 186)
+                for q,s in (("q063","original"),("q063","harbor"),("q071","original"),
+                            ("q072","harbor"),("q094","harbor"),("q126","harbor")):
+                    os.environ["CME_QUESTION"] = q
                     with self.assertRaises(ValueError):
                         r.invocation(q,s)
 
-    def test_q63_pair(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(r,"ROOT",Path(tmp)), patch.dict(
-                os.environ,GITHUB_RUN_ID="2",GITHUB_SHA="new"):
-            f=r.ROOT/"private/harbor/verified.json"
-            f.parent.mkdir(parents=True)
-            (r.ROOT/"sealed").mkdir()
-            (r.ROOT/"sealed/q063-harbor.cms").write_bytes(b'test')
-            check=dict(resume.Q63_ORIGINAL,slot="q063-harbor")
-            f.write_text(json.dumps(dict(check,match="wrong")))
+    def early(self):
+        x = interrupted()
+        row = x["rows"][0]
+        row["error"] = "Stream interrupted"
+        row.pop("natural", None)
+        row["clock"].update(elapsed_s=390, samples=[dict(s=388, status="missing")])
+        row["calls"][-1].update(started_s=384, elapsed=5.129, error=(
+            "resp.iter_lines()\nhttpx.RemoteProtocolError: peer closed connection "
+            "without sending complete message body (incomplete chunked read)"))
+        return x
+
+    def test_interrupted_is_not_a_score_or_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            x = self.early()
             with self.assertRaises(ValueError):
-                resume.receipt("q063")
-            f.write_text(json.dumps(check))
-            resume.receipt("q063")
-            self.assertEqual(json.loads((r.ROOT/"checks/q063.json").read_text())["rows"],
-                             [resume.Q63_ORIGINAL,check])
+                r.certify(x)
+            r.record_result(x, Path(tmp))
+            self.assertFalse((Path(tmp)/"verified.json").exists())
+            self.assertEqual(resume.read(Path(tmp)/"interrupted.json")["reason"],
+                             "incomplete_chunked_read")
+
+    def test_hard_errors_remain_hard(self):
+        for k,v in (("http",402),("http",429),("http",503),("api_error","response.failed"),
+                    ("response_error","bad"),("observer_error",True),("events",{}),
+                    ("outgoing_body_sha","x"),("unparsed_data",1),("usage",{"tokens":5}),
+                    ("error","BrokenPipeError: downstream"),("status","completed"),
+                    ("events",{"counts":{"response.created":1,"response.failed":1}})):
+            x = self.early()
+            x["rows"][0]["calls"][-1][k] = v
+            with self.subTest(k=k,v=v), tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                r.record_result(x, Path(tmp))
+        x = self.early()
+        x["rows"][0]["calls"][0]["http"] = 429
+        self.assertFalse(r.interrupted_stream(x["rows"][0]))
+        x = case()
+        x["rows"][0]["verifier"] = 0
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+            r.record_result(x, Path(tmp))
+
+    def test_surviving_side_is_kept_in_both_orders(self):
+        for side in r.SIDES:
+            other = next(s for s in r.SIDES if s != side)
+            good = rows(["q082"])[r.SIDES.index(other)]
+            cut = dict(slot=f"q082-{side}", match=good["match"], reason="incomplete_chunked_read")
+            resume.validate_attempt("q082", [good], [cut])
+            with self.assertRaises(ValueError):
+                resume.validate_attempt("q082", [good], [])
+            with self.assertRaises(ValueError):
+                resume.validate_attempt("q082", [good,good], [cut])
+            with self.assertRaises(ValueError):
+                resume.validate_attempt("q082", [good], [dict(cut,submitted=True)])
+
+    def test_two_partial_pairs(self):
+        for q in ("q072","q094"):
+            a = resume.HARBOR[q]
+            self.assertEqual(r.pending_sides(q), ("original",))
+            original = dict(a, slot=q+"-original")
+            resume.validate_attempt(q, [original], [])
+            for invalid in ([dict(original, match="bad")], [a], [original,a]):
+                with self.assertRaises(ValueError):
+                    resume.validate_attempt(q, invalid, [])
+
+    def test_changed_history_rejected(self):
+        with self.assertRaises(ValueError):
+            resume.history(rows(r.CARRIED) + list(resume.HARBOR.values()))
