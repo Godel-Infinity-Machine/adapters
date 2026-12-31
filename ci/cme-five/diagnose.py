@@ -1,0 +1,177 @@
+"""Two slots per job. No provider traffic in the Docker preflight."""
+import asyncio, gzip, hmac, http.server, json, os, secrets, subprocess, sys, threading, time, traceback
+from pathlib import Path
+import httpx
+import data as d
+import pairs as p
+
+URL="https://api.chatanywhere.tech/v1/responses"
+Q=os.environ["CME_TASK"]
+BRANCH="cme-spectrumbench-codex-five-dec31"
+p.require(Q in d.SMOKE,"Unsupported question")
+ROOT=d.BASE/"private"
+HOST=os.environ["CME_GATEWAY"]
+EP=f"http://{HOST}:8765/v1"
+MODE=sys.argv[1]
+p.require(MODE in ("fixture","pair"), "Wrong mode")
+LIVE=MODE=="pair"
+OUT=ROOT/MODE
+p.model_config(EP)
+
+def fake():
+    resp={"id":"resp_local", "model":p.MODEL,"object":"response","status":"in_progress","output":[]}
+    part={"type":"output_text","text":"OK","annotations":[]}
+    item={"id":"msg_test","type":"message","role":"assistant","status":"completed","content":[part]}
+    for n,(kind,props) in enumerate([
+        ("response.created",dict(response=resp)),
+        ("response.output_item.added",dict(output_index=0,item={**item,"content":[],"status":"in_progress"})),
+        ("response.output_text.delta",dict(output_index=0,item_id="msg_test",content_index=0,delta="OK")),
+        ("response.output_item.done",dict(output_index=0,item=item)),
+        ("response.completed",dict(response={**resp,"status":"completed","output":[item],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}})),
+    ]):
+        yield ("event: "+kind+"\ndata: "+json.dumps(dict(type=kind,sequence_number=n,**props))+"\n\n").encode()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        self.send_error(404)
+    def do_POST(self):
+        active=self.server.active
+        if active is None or self.path!="/v1/responses" or not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+os.environ[p.KEY]):
+            self.send_error(403)
+            return
+        start=time.monotonic()
+        call={}
+        active["calls"].append(call)
+        sent=False
+        try:
+            raw=self.rfile.read(int(self.headers["Content-Length"]))
+            obj=json.loads(raw)
+            p.require(obj["model"]==p.MODEL and obj.get("stream") is True,"Model or transport mismatch")
+            if len(active["calls"])==1:
+                entries=[x for x in obj["input"] if isinstance(x,dict)]
+                user=[t.get("text","") for x in entries if x.get("role")=="user" for t in x.get("content",[]) if isinstance(t,dict)]
+                p.require(any(t.strip()==d.prompt(Q,"original").strip() for t in user),"Prompt not found")
+                active["wire"]={k:d.sha(json.dumps(v,sort_keys=True).encode()) for k,v in {
+                   "model":obj["model"],"instructions":obj.get("instructions"),"tools":obj.get("tools"),
+                   "reasoning":obj.get("reasoning"),"user":user,"developer":[x.get("content") for x in entries if x.get("role")=="developer"]}.items()}
+            def stream(chunks):
+                nonlocal sent
+                self.send_response(200)
+                self.send_header("Content-Type","text/event-stream")
+                self.send_header("Connection","close")
+                self.end_headers()
+                sent=True
+                for line in chunks:
+                    if line.startswith(b"data:"):
+                        try: event=json.loads(line[5:])
+                        except ValueError: event={}
+                        if event.get("type")=="response.completed":
+                            r=event["response"]
+                            call.update(model=r.get("model"), status=r.get("status"),usage=r.get("usage"))
+                        if event.get("type") in ("response.failed","response.incomplete","error"):
+                            call["api_error"]=event.get("type")
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            if LIVE:
+                call["attempted"]=True
+                with httpx.Client(timeout=900,follow_redirects=False,trust_env=False) as client:
+                    with client.stream("POST",URL,content=raw,headers={"Authorization":"Bearer "+self.server.secret,"Content-Type":"application/json","Accept":"text/event-stream"}) as resp:
+                        call["http"]=resp.status_code
+                        if resp.status_code != 200 or "text/event-stream" not in resp.headers.get("content-type",""):
+                            call["response_error"]=resp.read()[:1024].decode(errors="replace")
+                            raise ValueError("Upstream HTTP or content type")
+                        stream((s+"\n").encode() for s in resp.iter_lines())
+            else:
+                stream(fake())
+        except Exception:
+            call["error"]=traceback.format_exc()
+            if not sent: self.send_error(502)
+        finally:
+            call["elapsed"]=round(time.monotonic()-start,3)
+
+def seal(record,secret):
+    def safe(x):
+        if isinstance(x,str): return p.scrub(x.replace(secret,"[redacted]") if secret else x)
+        if isinstance(x,list): return [safe(z) for z in list(x)]
+        if isinstance(x,dict): return {k:safe(v) for k,v in list(x.items())}
+        return x
+    clean=json.dumps(safe(record),ensure_ascii=False,allow_nan=False)
+    cert=d.BASE/"public.crt"
+    tmp=d.BASE/"tmp.cms"
+    subprocess.run(["openssl","cms","-encrypt","-binary","-aes256","-outform","DER","-out",str(tmp),str(cert)],
+                 input=gzip.compress(clean.encode()),check=True)
+    tmp.replace(d.BASE/"diagnostics.cms")
+
+def files(path):
+    result={}
+    for pat in ["agent/codex.txt","trial.log","exception.txt","artifacts/workspace/answer.json","**/exception.txt","verifier/test-*.txt"]:
+        for f in path.glob(pat):
+            if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(path.resolve()): continue
+            result[f.relative_to(path).as_posix()]=f.read_text(errors="replace")
+    return result
+
+async def run(record,secret):
+    OUT.mkdir(parents=True,exist_ok=False)
+    os.environ[p.KEY]="local-"+secrets.token_hex(24)
+    info=d.read(d.WORK/"manifest.json")[Q]
+    p.verify(Q,info)
+    record.update(inputs=info,model=p.MODEL,codex=p.PIN,runtime=p.HARBOR,timeout_sec=p.TIMEOUT)
+    await p.inspect_pair(Q,EP)
+    with http.server.ThreadingHTTPServer((HOST,8765),Handler) as srv:
+        srv.active=None
+        srv.secret=secret
+        worker=threading.Thread(target=srv.serve_forever,daemon=True)
+        worker.start()
+        try:
+            for side in (p.SIDES if d.SMOKE.index(Q)%2==0 else p.SIDES[::-1]):
+                name=f"{MODE}-{Q}-{side}"
+                path=OUT/name
+                (OUT/(name+".started")).touch(exist_ok=False)
+                row=dict(side=side,calls=[],state="unscored",reward=None)
+                record["rows"].append(row)
+                srv.active=row
+                start=time.monotonic()
+                try:
+                    exists,value=await getattr(p,side)(Q,OUT,name,EP)
+                    row["cli_usage"]=p.completed(path/"agent/codex.txt")
+                    p.require(row["calls"] and all(c.get("status")=="completed" and str(c.get("model")).lower()==p.MODEL and not c.get("api_error") for c in row["calls"]),"Incomplete API exchange")
+                    row["natural"]=True
+                    row.update(p.score(Q,path/"artifacts/workspace/answer.json",exists,value))
+                    row.update(state="finished")
+                except Exception:
+                    row["error"]=traceback.format_exc()
+                finally:
+                    srv.active=None
+                    row["elapsed"]=round(time.monotonic()-start,3)
+                    row["log"]=files(path)
+                    seal(record,secret)
+        finally:
+            srv.shutdown()
+            worker.join()
+    record["wire_match"]=bool(record["rows"][0].get("wire")) and record["rows"][0].get("wire")==record["rows"][1].get("wire")
+    p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete diagnostic")
+    if not LIVE:
+        p.require(all(len(x["calls"])==1 and not x["exists"] and x["reward"]==0 for x in record["rows"]),"Unexpected fixture result")
+        (ROOT/"fixture-ok").write_text(json.dumps(info,sort_keys=True))
+
+def main():
+    record=dict(mode=MODE,question=Q,rows=[])
+    secret=None
+    try:
+        if LIVE:
+            p.require(os.environ["GITHUB_REPOSITORY"]=="Godel-Infinity-Machine/adapters" and os.environ["GITHUB_REF"]=="refs/heads/"+BRANCH
+                      and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["GITHUB_EVENT_NAME"]=="push","Unexpected invocation")
+            p.require(json.loads((ROOT/"fixture-ok").read_text())==d.read(d.WORK/"manifest.json")[Q],"No matching fixture")
+            secret=os.environ.pop("DIAGNOSTIC_KEY").strip()
+            p.require(secret and len(secret)>12,"Missing credential")
+        asyncio.run(run(record,secret))
+        return 0
+    except Exception:
+        record["error"]=traceback.format_exc()
+        return 1
+    finally:
+        seal(record,secret)
+
+if __name__=="__main__":
+    sys.exit(main())
