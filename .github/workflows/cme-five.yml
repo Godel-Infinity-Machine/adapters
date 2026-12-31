@@ -5,18 +5,18 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: cme-five-codex-dec31
+  group: cme-five-codex-dec31-v2
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check five paired sandbox cases with stock Codex and sealed diagnostics'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Include the Q12 axis files before its two diagnostic slots'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 5
       matrix:
-        task: [q001, q012, q037, q126, q190]
+        task: [q012]
     env:
       CME_TASK: ${{ matrix.task }}
       HARBOR_TELEMETRY: '0'

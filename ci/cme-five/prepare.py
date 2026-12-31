@@ -43,7 +43,7 @@ def prepare(q):
     d.require(d.SUBSET == [f"q{i:03d}" for i in range(1, 191)], "Full source required")
     d.require(q in d.SMOKE, "Unexpected task")
     d.SUBSET=sorted({q,"q001"})
-    needed={n for n in d.M["files"] if n.startswith("adapter/") or n.endswith(".py")}
+    needed={n for n in d.M["files"] if n.startswith("adapter/") or n.endswith(".py") or (q=="q012" and n.startswith("client/Spectra/B1_r100_n10_"))}
     for i in d.SUBSET:
         r=d.M["questions"][i]
         needed.update([r["prompt"],r["solution"],*r["csv"]])
