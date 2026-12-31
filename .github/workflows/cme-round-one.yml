@@ -1,0 +1,335 @@
+name: CME Flash round one
+on:
+  push:
+    branches: [cme-round1-flash-1800-dec31]
+    paths: [".github/workflows/cme-round-one.yml", "ci/cme-five/round_one.py", "ci/cme-five/diagnose.py"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cme-round-one-1800-20261231
+  cancel-in-progress: false
+env:
+  CME_LIMIT: '1800'
+  HARBOR_TELEMETRY: '0'
+  LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUNBUFFERED: '1'
+jobs:
+  prepare:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.before == 'e17ece0835e82a43c97f58f18bfe669e68ef309d' && github.event.head_commit.message == 'Start CME round one once with 15 pilot pairs and 175 conditional pairs'
+    outputs:
+      pilot: ${{ steps.plan.outputs.pilot }}
+      rest: ${{ steps.plan.outputs.rest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CME_BATCH: check
+      CME_QUESTION: q012
+      CME_RELEASE: 'no'
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/cme-five
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-five
+            ci/cme-offline
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: harbor-framework/harbor
+          ref: 974b8743b00bfc78c0d733748bd516eb9d56d9de
+          path: harbor-runtime
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned inputs, validate the CLI profile and compare both scorers
+        env:
+          CME_ALLOW_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          echo "CME_GATEWAY=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          (cd ../../harbor-runtime && uv sync -q --locked --no-dev --python "$(command -v python)")
+          py="$GITHUB_WORKSPACE/harbor-runtime/.venv/bin/python"
+          uv pip install -q --python "$py" numpy==2.2.6 scipy==1.15.3
+          echo "PAIRED_PYTHON=$py" >> "$GITHUB_ENV"
+          cp ../cme-offline/sources.json .
+          echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          "$py" model_profile.py
+          echo '6054eec690b99d1580f9920694435b8b0ad13a665da064173a8dea03f428dba3  flash.json' | sha256sum -c -
+          "$py" -m unittest -q test_events test_prepare
+          "$py" -c 'import os, prepare; prepare.prepare_selected([os.environ["CME_QUESTION"]])'
+      - name: Exercise both sides with local responses and no provider key
+        run: |
+          set -euo pipefail
+          umask 077
+          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          for side in $sides; do
+            CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/fixture-$side" 2>&1
+          done
+      - name: Exercise synthetic gate controls, then publish fixed disjoint lists
+        id: plan
+        run: |
+          set -euo pipefail
+          "$PAIRED_PYTHON" -m unittest -q test_round_one
+          "$PAIRED_PYTHON" round_one.py plan >> "$GITHUB_OUTPUT"
+  pilot:
+    name: Pilot ${{ matrix.question }}
+    needs: prepare
+    if: github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        batch: [pilot]
+        question: ${{ fromJSON(needs.prepare.outputs.pilot) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    env:
+      CME_BATCH: ${{ matrix.batch }}
+      CME_QUESTION: ${{ matrix.question }}
+      CME_RELEASE: 'no'
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/cme-five
+    steps:
+      - name: Do not start new pairs after a failed job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          bad=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .id')
+          if [[ -n "$bad" ]]; then echo 'Earlier job failed. No more live jobs.'; exit 1; fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-five
+            ci/cme-offline
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: harbor-framework/harbor
+          ref: 974b8743b00bfc78c0d733748bd516eb9d56d9de
+          path: harbor-runtime
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned inputs, validate the CLI profile and compare both scorers
+        env:
+          CME_ALLOW_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          echo "CME_GATEWAY=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          (cd ../../harbor-runtime && uv sync -q --locked --no-dev --python "$(command -v python)")
+          py="$GITHUB_WORKSPACE/harbor-runtime/.venv/bin/python"
+          uv pip install -q --python "$py" numpy==2.2.6 scipy==1.15.3
+          echo "PAIRED_PYTHON=$py" >> "$GITHUB_ENV"
+          cp ../cme-offline/sources.json .
+          echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          "$py" model_profile.py
+          echo '6054eec690b99d1580f9920694435b8b0ad13a665da064173a8dea03f428dba3  flash.json' | sha256sum -c -
+          "$py" -m unittest -q test_events test_prepare
+          "$py" -c 'import os, prepare; prepare.prepare_selected([os.environ["CME_QUESTION"]])'
+      - name: Exercise both sides with local responses and no provider key
+        run: |
+          set -euo pipefail
+          umask 077
+          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          for side in $sides; do
+            CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/fixture-$side" 2>&1
+          done
+      - name: Run each side once using official Flash
+        env:
+          DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$DIAGNOSTIC_KEY
+          unset DIAGNOSTIC_KEY
+          if [[ -z "$key" ]]; then echo 'Missing provider key'; exit 1; fi
+          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          for side in $sides; do
+            echo "Starting $CME_QUESTION-$side"
+            DIAGNOSTIC_KEY="$key" CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py pair > "$RUNNER_TEMP/live-$side" 2>&1
+          done
+          unset key
+          "$PAIRED_PYTHON" round_one.py receipt "$CME_QUESTION"
+      - name: Preserve encrypted trials, including failures
+        if: always() && hashFiles('ci/cme-five/sealed/*.cms') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-${{ matrix.question }}
+          path: ci/cme-five/sealed/*.cms
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Provide the gate with checks only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-${{ matrix.question }}
+          path: ci/cme-five/checks/*.json
+          if-no-files-found: error
+          retention-days: 2
+  gate:
+    needs: pilot
+    runs-on: ubuntu-24.04
+    if: github.run_attempt == 1 && needs.pilot.result == 'success'
+    outputs:
+      release: ${{ steps.review.outputs.release }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: ci/cme-five
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: check-*
+          path: receipts
+          merge-multiple: false
+      - id: review
+        name: Require 30 clean trials and at least nine valid core submissions
+        run: |
+          set -euo pipefail
+          python3 ci/cme-five/round_one.py gate receipts
+          echo 'release=yes' >> "$GITHUB_OUTPUT"
+  remaining:
+    name: Remaining ${{ matrix.question }}
+    needs: [prepare, gate]
+    if: github.run_attempt == 1 && needs.gate.result == 'success' && needs.gate.outputs.release == 'yes'
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        batch: [rest]
+        question: ${{ fromJSON(needs.prepare.outputs.rest) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    env:
+      CME_BATCH: ${{ matrix.batch }}
+      CME_QUESTION: ${{ matrix.question }}
+      CME_RELEASE: ${{ needs.gate.outputs.release }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/cme-five
+    steps:
+      - name: Do not start new pairs after a failed job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          bad=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .id')
+          if [[ -n "$bad" ]]; then echo 'Earlier job failed. No more live jobs.'; exit 1; fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-five
+            ci/cme-offline
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: harbor-framework/harbor
+          ref: 974b8743b00bfc78c0d733748bd516eb9d56d9de
+          path: harbor-runtime
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned inputs, validate the CLI profile and compare both scorers
+        env:
+          CME_ALLOW_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          echo "CME_GATEWAY=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          (cd ../../harbor-runtime && uv sync -q --locked --no-dev --python "$(command -v python)")
+          py="$GITHUB_WORKSPACE/harbor-runtime/.venv/bin/python"
+          uv pip install -q --python "$py" numpy==2.2.6 scipy==1.15.3
+          echo "PAIRED_PYTHON=$py" >> "$GITHUB_ENV"
+          cp ../cme-offline/sources.json .
+          echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          "$py" model_profile.py
+          echo '6054eec690b99d1580f9920694435b8b0ad13a665da064173a8dea03f428dba3  flash.json' | sha256sum -c -
+          "$py" -m unittest -q test_events test_prepare
+          "$py" -c 'import os, prepare; prepare.prepare_selected([os.environ["CME_QUESTION"]])'
+      - name: Exercise both sides with local responses and no provider key
+        run: |
+          set -euo pipefail
+          umask 077
+          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          for side in $sides; do
+            CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/fixture-$side" 2>&1
+          done
+      - name: Run each side once using official Flash
+        env:
+          DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$DIAGNOSTIC_KEY
+          unset DIAGNOSTIC_KEY
+          if [[ -z "$key" ]]; then echo 'Missing provider key'; exit 1; fi
+          sides=$("$PAIRED_PYTHON" round_one.py sides "$CME_QUESTION")
+          for side in $sides; do
+            echo "Starting $CME_QUESTION-$side"
+            DIAGNOSTIC_KEY="$key" CME_SLOT="$CME_QUESTION-$side" "$PAIRED_PYTHON" diagnose.py pair > "$RUNNER_TEMP/live-$side" 2>&1
+          done
+          unset key
+          "$PAIRED_PYTHON" round_one.py receipt "$CME_QUESTION"
+      - name: Preserve encrypted trials, including failures
+        if: always() && hashFiles('ci/cme-five/sealed/*.cms') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-${{ matrix.question }}
+          path: ci/cme-five/sealed/*.cms
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Provide the gate with checks only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-${{ matrix.question }}
+          path: ci/cme-five/checks/*.json
+          if-no-files-found: error
+          retention-days: 2
+  finish:
+    needs: remaining
+    runs-on: ubuntu-24.04
+    if: github.run_attempt == 1 && needs.remaining.result == 'success'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: ci/cme-five
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: check-*
+          path: receipts
+          merge-multiple: false
+      - name: Verify the single complete round and stop
+        run: python3 ci/cme-five/round_one.py finish receipts

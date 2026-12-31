@@ -1,4 +1,4 @@
-"""One timing measurement per job. No provider traffic in the Docker preflight."""
+"""One independent side per process. No provider traffic in the Docker preflight."""
 import asyncio, gzip, hmac, http.server, json, os, secrets, subprocess, sys, threading, time, traceback
 from pathlib import Path
 import httpx
@@ -6,14 +6,13 @@ import data as d
 import pairs as p
 from observe import Observer
 import events
+import round_one as plan
 
 URL="https://api.deepseek.com/responses"
 SLOT=os.environ["CME_SLOT"]
-p.require(SLOT in ('q126-original', 'q130-harbor', 'q135-harbor'), "Unsupported slot")
 Q,SIDE=SLOT.split("-")
-BRANCH="cme-flash-1800-three-dec31"
-p.require(Q in d.SMOKE,"Unsupported question")
-ROOT=d.BASE/"private"
+p.require(Q in plan.ALL and SIDE in plan.SIDES, "Unsupported slot")
+ROOT=d.BASE/"private"/SIDE
 HOST=os.environ["CME_GATEWAY"]
 EP=f"http://{HOST}:8765/v1"
 MODE=sys.argv[1]
@@ -131,7 +130,11 @@ def seal(record,secret):
     tmp=d.BASE/"tmp.cms"
     subprocess.run(["openssl","cms","-encrypt","-binary","-aes256","-outform","DER","-out",str(tmp),str(cert)],
                  input=gzip.compress(clean.encode()),check=True)
-    tmp.replace(d.BASE/"diagnostics.cms")
+    if LIVE:
+        (d.BASE/"sealed").mkdir(exist_ok=True)
+        tmp.replace(d.BASE/"sealed"/(SLOT+".cms"))
+    else:
+        tmp.replace(ROOT/"fixture.cms")
 
 def files(path):
     result={}
@@ -193,20 +196,25 @@ async def run(record,secret):
     if not LIVE:
         p.require(obs.clock.get("elapsed_s",0)>0 and obs.clock.get("returned") and
             any(x["status"]=="missing" for x in obs.clock["samples"]), "Timing or artifact probe failed")
-    p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete diagnostic")
+    if LIVE:
+        row = record["rows"][0]
+        row["cutoffs"] = plan.checkpoints(row)
+        verified = plan.certify(record)
+        (ROOT/"verified.json").write_text(json.dumps(verified))
     if not LIVE:
+        p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete fixture")
         p.require(all(len(x["calls"])==1 and not x["exists"] and x["reward"]==0 for x in record["rows"]),"Unexpected fixture result")
         fixture=record["rows"][0]["calls"][0]["events"]
         p.require(fixture["done"]==fixture["output"] and fixture["output"][0]["text"], "Fixture shape mismatch")
         (ROOT/"fixture-ok").write_text(json.dumps(info,sort_keys=True))
 
 def main():
-    record=dict(mode=MODE,question=Q,slot=SLOT,rows=[])
+    record=dict(mode=MODE,question=Q,slot=SLOT,rows=[],round=1,
+                run=os.environ.get("GITHUB_RUN_ID"),commit=os.environ.get("GITHUB_SHA"))
     secret=None
     try:
         if LIVE:
-            p.require(os.environ["GITHUB_REPOSITORY"]=="Godel-Infinity-Machine/adapters" and os.environ["GITHUB_REF"]=="refs/heads/"+BRANCH
-                      and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["GITHUB_EVENT_NAME"]=="push","Unexpected invocation")
+            plan.invocation(Q,SIDE)
             p.require(json.loads((ROOT/"fixture-ok").read_text())==d.read(d.WORK/"manifest.json")[Q],"No matching fixture")
             (ROOT/"single-attempt").touch(exist_ok=False)
             secret=os.environ.pop("DIAGNOSTIC_KEY").strip()
