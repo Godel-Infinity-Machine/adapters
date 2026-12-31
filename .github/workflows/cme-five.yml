@@ -1,4 +1,4 @@
-name: CME Q126 official Flash diagnostic
+name: CME Q126 official Flash diagnostic (time only)
 on:
   push:
     branches: [cme-q126-deepseek-direct-dec31]
@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Run one official Flash check on Q126 Harbor'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Observe one Q126 official Flash trial under the 900 second limit alone'
     runs-on: ubuntu-24.04
     timeout-minutes: 34
     env:
@@ -64,7 +64,7 @@ jobs:
         run: |
           umask 077
           "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/local-fixture" 2>&1
-      - name: One official Q126 Harbor trial (900s, CNY 3 budget)
+      - name: One official Q126 Harbor trial (900s, no local output cap)
         env:
           DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |

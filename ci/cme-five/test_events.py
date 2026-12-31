@@ -1,6 +1,6 @@
 import json
 import unittest
-from events import request,observe,bill,reserve,LIMIT,shape
+from events import request,observe,shape
 
 class Check(unittest.TestCase):
     def test_model_response(self):
@@ -32,18 +32,14 @@ class Check(unittest.TestCase):
     def test_progress(self):
         it=shape(dict(type='message',phase='commentary',content=[dict(type='output_text',text='private')]))
         self.assertEqual(it,dict(type='message',phase='commentary',text=True))
-    def test_billing(self):
-        self.assertEqual(bill(dict(input_tokens=1000,output_tokens=1,input_tokens_details={'cached_tokens':900})),24400)
-        self.assertEqual(bill(dict(input_tokens=1000,output_tokens=1)),200800)
-        with self.assertRaises(ValueError):
-            bill(dict(input_tokens=1,output_tokens=0,input_tokens_details={'cached_tokens':3}))
-    def test_limits(self):
-        for spent in (0,259_000_000,285_000_000):
-            raw,cap,size=reserve(b'{}',{},spent)
-            self.assertEqual(cap,json.loads(raw)['max_output_tokens'])
-            self.assertLessEqual(200*size+800*cap+spent,LIMIT)
-        with self.assertRaises(ValueError):
-            reserve(b'{}',{},LIMIT-1)
-        with self.assertRaises(ValueError):
-            reserve(b'{}',dict(input=[{'type':'input_image'}]),0)
-
+    def test_optional_cap(self):
+        for o in [{},{"max_output_tokens":20000}]:
+            body=json.dumps(o)
+            log={}
+            request(log,o)
+            self.assertEqual(body,json.dumps(o))
+            self.assertEqual(log["max_output_provided_by_cli"],o.get("max_output_tokens"))
+    def test_observe_path_only(self):
+        item=shape({"type":"custom_tool_call","name":"exec","call_id":"t","input":"private answer.json"})
+        self.assertTrue(item['mentions_answer'])
+        self.assertNotIn("private",str(item))

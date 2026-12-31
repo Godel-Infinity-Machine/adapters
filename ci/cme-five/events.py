@@ -1,41 +1,12 @@
-"""Sanitized response events and conservative one-trial budget. No request body logging."""
-from collections import Counter
+"""Observe sanitized events only. No budget, token caps or request rewriting."""
 import hashlib
 import json
 import re
 
-LIMIT = 300_000_000  # 1e-8 CNY, peak prices including during off-peak.
-WINDOW = 1048576
 CALLS = ('function_call','custom_tool_call','local_shell_call','tool_search_call')
 TOOLS = ('exec','wait','exec_command','shell_command','write_stdin','apply_patch','request_user_input')
 KINDS = CALLS + ('message','reasoning','web_search_call','computer_call','mcp_call')
 TERMS = ('response.completed','response.failed','response.incomplete','error')
-
-
-def bill(usage):
-    i = usage['input_tokens']
-    o = usage['output_tokens']
-    c = (usage.get('input_tokens_details') or {}).get('cached_tokens',0)
-    if not (all(type(v) is int for v in (i,c,o)) and 0 <= c <= i and o >= 0):
-        raise ValueError('Invalid token accounting')
-    return 200*(i-c)+4*c+800*o
-
-
-def reserve(raw,obj,spent):
-    # No binary media. Reserve every prompt byte at twice the uncached token
-    # rate plus 32k framing tokens, bounded by Flash's entire context.
-    for m in obj.get('input',[]):
-        if m.get('type') in ('input_image','input_file'):
-            raise ValueError('Text-only run')
-        for p in (m.get('content'),m.get('output')):
-            if isinstance(p,list) and any(isinstance(q,dict) and q.get('type') in ('input_image','input_file') for q in p):
-                raise ValueError('Text-only run')
-    reserve_in = min(WINDOW,2*len(raw)+32768)
-    cap = min(32768,obj.get('max_output_tokens') or 32768,(LIMIT-spent-200*reserve_in)//800)
-    if cap < 4096:
-        raise ValueError('Budget stop before request')
-    obj['max_output_tokens']=cap
-    return json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode(),cap,reserve_in
 
 
 def tag(s):
@@ -59,7 +30,8 @@ def shape(item):
         name=item.get('name')
         args=item.get('input' if k=='custom_tool_call' else 'arguments')
         d.update(name=name if name in TOOLS else ('other' if present(name) else None),
-                 tag=tag(item.get('call_id')),args=present(args),body_tag=tag(args))
+                 tag=tag(item.get('call_id')),args=present(args),body_tag=tag(args),
+                 mentions_answer=isinstance(args,str) and 'answer.json' in args)
         if k=='function_call':
             try:
                 d['json_object']=isinstance(json.loads(args),dict)
@@ -69,6 +41,7 @@ def shape(item):
 
 
 def request(call,obj):
+    call['max_output_provided_by_cli']=obj.get('max_output_tokens')
     call['tool_names']=[(t.get('type'),t.get('name') if t.get('name') in TOOLS else 'other') for t in obj.get('tools',[]) if isinstance(t,dict)]
     call['returned']=[tag(x.get('call_id')) for x in obj.get('input',[]) if isinstance(x,dict) and x.get('type') in ('function_call_output','custom_tool_call_output')][-32:]
     call['effort']=(obj.get('reasoning') or {}).get('effort')

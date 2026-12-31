@@ -58,6 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             raw=self.rfile.read(int(self.headers["Content-Length"]))
             obj=json.loads(raw)
+            call["incoming_body_sha"]=d.sha(raw)
             p.require(obj["model"]==p.MODEL and obj.get("stream") is True,"Model or transport mismatch")
             events.request(call,obj)
             if len(active["calls"])==1:
@@ -95,12 +96,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
             if LIVE:
                 p.require(call["started_s"] < p.TIMEOUT, "Trial ended")
-                raw,cap,reserved=events.reserve(raw,obj,self.server.spent)
-                call.update(attempted=True,max_output=cap,reserved_input=reserved)
+                # Forward exactly the body supplied by stock Codex.
+                call.update(attempted=True,body_bytes=len(raw))
                 with httpx.Client(timeout=900,follow_redirects=False,trust_env=False) as client:
                     headers={"Authorization":"Bearer "+self.server.secret, "Content-Type":"application/json", "Accept":"text/event-stream"}
                     if self.headers.get("User-Agent"):
                         headers["User-Agent"]=self.headers["User-Agent"]
+                    call["outgoing_body_sha"]=d.sha(raw)
                     with client.stream("POST",URL,content=raw,headers=headers) as resp:
                         call["http"]=resp.status_code
                         if resp.status_code != 200 or "text/event-stream" not in resp.headers.get("content-type",""):
@@ -108,16 +110,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             raise ValueError("Upstream HTTP or content type")
                         stream((s+"\n").encode() for s in resp.iter_lines())
                 if call.get("status")=="completed" and not call.get("api_error"):
-                    charge=events.bill(call["usage"])
-                    self.server.spent+=charge
-                    call["peak_cny_total"]=self.server.spent/1e8
-                    p.require(call["usage"]["input_tokens"]<=reserved and call["usage"]["output_tokens"]<=cap,"Unexpected accounting")
-                    self.server.block=self.server.spent>=events.LIMIT
+                    self.server.block=False
             else:
                 stream(line for frame in fake() for line in frame.splitlines(keepends=True))
         except Exception:
             call["error"]=traceback.format_exc()
-            if not sent: self.send_error(502)
+            if not sent:
+                self.send_error(400,"Local relay could not dispatch or accept the response")
         finally:
             call["elapsed"]=round(time.monotonic()-start,3)
 
@@ -149,11 +148,11 @@ async def run(record,secret):
     p.verify(Q,info)
     record.update(inputs=info,model=p.MODEL,codex=p.PIN,runtime=p.HARBOR,timeout_sec=p.TIMEOUT)
     record["catalog_sha"]=d.hashed(d.BASE/"flash.json")
+    p.require(record["catalog_sha"]=="6054eec690b99d1580f9920694435b8b0ad13a665da064173a8dea03f428dba3", "Catalog changed")
     await p.inspect_pair(Q,EP)
     with http.server.ThreadingHTTPServer((HOST,8765),Handler) as srv:
         srv.serial=threading.Lock()
         srv.block=False
-        srv.spent=0
         srv.active=None
         srv.secret=secret
         worker=threading.Thread(target=srv.serve_forever,daemon=True)
