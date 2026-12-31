@@ -1,0 +1,71 @@
+name: CME stage 0 offline input and Docker checks
+on:
+  push:
+    branches: [cme-stage0-offline-dec31]
+    paths:
+      - ci/cme-five/prepare.py
+      - ci/cme-five/preflight.py
+      - ci/cme-five/docker_preflight.py
+      - ci/cme-five/test_prepare.py
+      - .github/workflows/cme-stage0.yml
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'Godel-Infinity-Machine/adapters'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      HARBOR_TELEMETRY: '0'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/cme-five
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: |
+            ci/cme-five
+            ci/cme-offline
+            src/cme-spectrumbench
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: harbor-framework/harbor
+          ref: 974b8743b00bfc78c0d733748bd516eb9d56d9de
+          path: harbor-runtime
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Stage pinned public inputs and dependencies
+        env:
+          CME_ALLOW_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          python -m pip install --disable-pip-version-check -q uv==0.13.15
+          (cd ../../harbor-runtime && uv sync -q --locked --no-dev --python "$(command -v python)")
+          py="$GITHUB_WORKSPACE/harbor-runtime/.venv/bin/python"
+          uv pip install -q --python "$py" numpy==2.2.6 scipy==1.15.3
+          echo "PAIRED_PYTHON=$py" >> "$GITHUB_ENV"
+          cp ../cme-offline/sources.json .
+          echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
+          mkdir -p source/adapter
+          cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          "$py" model_profile.py
+          echo '6054eec690b99d1580f9920694435b8b0ad13a665da064173a8dea03f428dba3  flash.json' | sha256sum -c -
+          "$py" -c 'import data as d, prepare; d.require(prepare.obtain_sources(d.SUBSET) == set(d.M["files"]), "Incomplete source coverage")'
+      - name: Unit and dependency regression tests
+        run: |
+          set -euo pipefail
+          PYTHONPATH=../../src/cme-spectrumbench/src "$PAIRED_PYTHON" -m unittest discover -s ../../src/cme-spectrumbench/tests -v
+          "$PAIRED_PYTHON" -m unittest -v test_events test_prepare
+      - name: Check full source and cold per-question preparation with Harbor
+        run: '"$PAIRED_PYTHON" preflight.py'
+      - name: Build verified image pairs and run network-isolated checks
+        run: '"$PAIRED_PYTHON" docker_preflight.py'

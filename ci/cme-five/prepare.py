@@ -5,12 +5,13 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from harbor.models.task.task import Task
 import data as d
 from wording import clarify, NOTE
 
 
 def verify(q, info):
+    from harbor.models.task.task import Task
+
     task = d.WORK / "harbor" / q
     orig = d.WORK / "original" / q
     d.require(d.fingerprint(task) == info["task"], f"{q}: working task changed")
@@ -39,18 +40,47 @@ def verify(q, info):
     )
 
 
-def prepare(q):
-    d.require(d.SUBSET == [f"q{i:03d}" for i in range(1, 191)], "Full source required")
-    d.require(q in d.SMOKE, "Unexpected task")
-    d.SUBSET=sorted({q,"q001"})
-    needed={n for n in d.M["files"] if n.startswith("adapter/") or n.endswith(".py") or (q=="q012" and n.startswith("client/Spectra/B1_r100_n10_"))}
-    for i in d.SUBSET:
-        r=d.M["questions"][i]
-        needed.update([r["prompt"],r["solution"],*r["csv"]])
-    d.M["files"]={n:d.M["files"][n] for n in sorted(needed)}
+def question_files(question):
+    """Host-side inputs for both the adapter and the original evaluator."""
+    q = question.task_id
+    row = d.M["questions"][q]
+    files = {row["prompt"], row["solution"], *row["csv"]}
+    files.update(question.files())
+    if question.axes:
+        # The adapter uses k and E. Upstream score_various_main also reads sp.
+        files.add(f"client/Spectra/{question.category}_{question.variant}_sp.txt")
+    missing = files.difference(d.M["files"])
+    d.require(not missing, f"{q}: unpinned inputs: {sorted(missing)}")
+    return files
+
+
+def obtain_sources(selected):
+    common = {n for n in d.M["files"] if n.startswith("adapter/") or n.endswith(".py")}
     with ThreadPoolExecutor(6) as pool:
-        list(pool.map(d.obtain, sorted(d.M["files"])))
-    sys.path.insert(0, str(d.SRC / "adapter"))
+        list(pool.map(d.obtain, sorted(common)))
+        adapter = str(d.SRC / "adapter")
+        if adapter not in sys.path:
+            sys.path.insert(0, adapter)
+        from cme_spectrumbench.catalog import Question
+
+        needed = set()
+        for q in selected:
+            needed.update(question_files(Question(int(q[1:]))))
+        list(pool.map(d.obtain, sorted(needed - common)))
+    return common | needed
+
+
+def prepare(q):
+    d.require(q in d.SMOKE, "Unexpected task")
+    return prepare_selected([q])
+
+
+def prepare_selected(questions):
+    d.require(d.SUBSET == [f"q{i:03d}" for i in range(1, 191)], "Full source required")
+    d.require(questions and set(questions) <= set(d.SUBSET), "Unexpected selection")
+    # score_file loads the shared scorer from q001. Keep the manifest immutable.
+    selected = sorted({"q001", *questions})
+    inputs = obtain_sources(selected)
     from cme_spectrumbench.adapter import CMESpectrumBenchAdapter
 
     if d.WORK.exists():
@@ -62,9 +92,9 @@ def prepare(q):
     d.WORK.mkdir(mode=0o700)
     (d.WORK / ".generated").touch()
     dest = d.WORK / "harbor"
-    CMESpectrumBenchAdapter(dest, task_ids=d.SUBSET, source_dir=d.SRC, split="full").run()
+    CMESpectrumBenchAdapter(dest, task_ids=selected, source_dir=d.SRC, split="full").run()
     info = {}
-    for q in d.SUBSET:
+    for q in selected:
         task = dest / q
         raw = d.fingerprint(task)
         d.require(raw == d.M["generated"][q], f"Unexpected base for {q}")
@@ -119,7 +149,7 @@ def prepare(q):
         verify(q, info[q])
     d.save(d.WORK / "manifest.json", info)
     print(
-        f"Verified {len(d.M['files'])} pinned files, {len(info)} base fingerprints, {len(info)} equivalent prompt and image pairs. No live calls."
+        f"Verified {len(inputs)} pinned files, {len(info)} base fingerprints, {len(info)} equivalent prompt and image pairs. No live calls."
     )
     return info
 
