@@ -1,20 +1,25 @@
-name: CME Q126 official Flash diagnostic (time only)
+name: CME official Flash five paired diagnostics
 on:
   push:
-    branches: [cme-q126-deepseek-direct-dec31]
+    branches: [cme-deepseek-official-five-dec31]
 permissions:
   contents: read
 concurrency:
-  group: cme-q126-direct-single-20261231
+  group: cme-official-five-dec31-2026
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Observe one Q126 official Flash trial under the 900 second limit alone'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check the five CME pairs with official Flash and the 900 second limit'
     runs-on: ubuntu-24.04
     timeout-minutes: 34
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        slot: [q001-original, q001-harbor, q012-original, q012-harbor, q037-original, q037-harbor, q126-original, q126-harbor, q190-original, q190-harbor]
     env:
       CME_LIMIT: '900'
-      CME_SLOT: 'q126-harbor'
+      CME_SLOT: ${{ matrix.slot }}
       HARBOR_TELEMETRY: '0'
       LITELLM_LOCAL_MODEL_COST_MAP: 'True'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -64,7 +69,7 @@ jobs:
         run: |
           umask 077
           "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/local-fixture" 2>&1
-      - name: One official Q126 Harbor trial (900s, no local output cap)
+      - name: One official Flash trial (900s, no local output cap)
         env:
           DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
@@ -74,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-five/diagnostics.cms') != ''
         with:
-          name: encrypted-q126-harbor
+          name: encrypted-${{ matrix.slot }}
           path: ci/cme-five/diagnostics.cms
           if-no-files-found: error
           retention-days: 2
