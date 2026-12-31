@@ -96,11 +96,14 @@ def prepare(q):
             all(p.suffix == ".csv" and p.is_file() for p in (orig / "data").iterdir()),
             "Only CSVs permitted",
         )
+        for image in (task/"environment",orig):
+            shutil.copyfile(d.BASE/"flash.json",image/"flash.json")
         for docker in [task/"environment"/"Dockerfile", orig/"Dockerfile"]:
             old=docker.read_text()
-            install=("RUN apt-get update && apt-get install -y --no-install-recommends "
+            install=("COPY flash.json /opt/flash.json\n"
+                     "RUN apt-get update && apt-get install -y --no-install-recommends "
                      "nodejs npm ca-certificates git ripgrep bash && rm -rf /var/lib/apt/lists/*\n"
-                     "RUN npm install -g @openai/codex@0.177.4 && mkdir /tmp/cme-version && CODEX_HOME=/tmp/cme-version codex --version | grep -Fx 'codex-cli 0.177.4' && rm -rf /tmp/cme-version\n")
+                     "RUN npm install -g node@22.22.0 @openai/codex@0.177.4 && mkdir /tmp/cme-version && CODEX_HOME=/tmp/cme-version codex --version | grep -Fx 'codex-cli 0.177.4' && rm -rf /tmp/cme-version\n")
             d.require(old.count("COPY data/")==1, "Unknown Docker instructions")
             docker.write_text(old.replace("COPY data/",install+"COPY data/"))
         file=task/"solution"/"answer.json"

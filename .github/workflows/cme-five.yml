@@ -1,25 +1,20 @@
-name: CME timing observations
+name: CME Q126 official Flash diagnostic
 on:
   push:
-    branches: [cme-spectrumbench-time-six]
+    branches: [cme-q126-deepseek-direct-dec31]
 permissions:
   contents: read
 concurrency:
-  group: cme-six-timing-v1
+  group: cme-q126-direct-single-20261231
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Time the six previously interrupted Codex trials once each'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Run one official Flash check on Q126 Harbor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 73
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        slot: [q012-harbor, q037-original, q126-original, q126-harbor, q190-original, q190-harbor]
+    timeout-minutes: 34
     env:
-      CME_LIMIT: '2700'
-      CME_SLOT: ${{ matrix.slot }}
+      CME_LIMIT: '900'
+      CME_SLOT: 'q126-harbor'
       HARBOR_TELEMETRY: '0'
       LITELLM_LOCAL_MODEL_COST_MAP: 'True'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -62,21 +57,24 @@ jobs:
           echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
+          "$py" model_profile.py
+          "$py" -m unittest -q test_events
           "$py" prepare.py "${CME_SLOT%%-*}"
       - name: Exercise stock CLI and scoring with a local fixture and no credentials
         run: |
           umask 077
           "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/local-fixture" 2>&1
-      - name: One live timing trial with a 2700 second agent timeout
+      - name: One official Q126 Harbor trial (900s, CNY 3 budget)
         env:
-          DIAGNOSTIC_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
+          DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           umask 077
+          if [[ -z "$DIAGNOSTIC_KEY" ]]; then echo "Missing DEEPSEEK_API_KEY"; exit 1; fi
           "$PAIRED_PYTHON" diagnose.py pair > "$RUNNER_TEMP/private-diagnostic" 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-five/diagnostics.cms') != ''
         with:
-          name: encrypted-${{ matrix.slot }}
+          name: encrypted-q126-harbor
           path: ci/cme-five/diagnostics.cms
           if-no-files-found: error
           retention-days: 2

@@ -39,12 +39,12 @@ from harbor.trial.hooks import TrialEvent
 from harbor.trial.network_policy import add_inference_hosts, inference_endpoint_host
 from harbor.trial.trial import Trial
 
-MODEL = "deepseek-v4.1-flash-1214"
+MODEL = "deepseek-flash"
 PIN = "0.177.4"
 HARBOR = "974b8743b00bfc78c0d733748bd516eb9d56d9de"
 OUTPUT = "/workspace/answer.json"
 TIMEOUT = int(os.environ["CME_LIMIT"])
-require_limit = {1800,2700,3600}
+require_limit = {900}
 if TIMEOUT not in require_limit: raise ValueError("Invalid timing window")
 SIDES = ("original", "harbor")
 KEY = "CME_PROXY_TOKEN"
@@ -64,7 +64,8 @@ def model_config(endpoint):
         model_api_key_name=KEY,
         override_timeout_sec=TIMEOUT,
         kwargs={"version": PIN, "skip_install": True, "web_search": "disabled",
-                "config":{"model_provider":"cme","model_providers":{"cme":{
+                "config":{"model_catalog_json":"/opt/flash.json", "model_reasoning_effort":"high",
+                          "agents":{"enabled":False},"check_for_update_on_startup":False, "model_provider":"cme","model_providers":{"cme":{
                     "name":"CME", "base_url":endpoint, "env_key":"OPENAI_API_KEY",
                     "wire_api":"responses","request_max_retries":0,"stream_max_retries":0,
                     "supports_websockets":False}},"features":{"view_image":False},

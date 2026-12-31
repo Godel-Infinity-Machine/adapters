@@ -5,12 +5,13 @@ import httpx
 import data as d
 import pairs as p
 from observe import Observer
+import events
 
-URL="https://api.chatanywhere.tech/v1/responses"
+URL="https://api.deepseek.com/responses"
 SLOT=os.environ["CME_SLOT"]
-p.require(SLOT in ("q012-harbor","q037-original","q126-original","q126-harbor","q190-original","q190-harbor"), "Unsupported slot")
+p.require(SLOT=="q126-harbor", "Unsupported slot")
 Q,SIDE=SLOT.split("-")
-BRANCH="cme-spectrumbench-time-six"
+BRANCH="cme-q126-deepseek-direct-dec31"
 p.require(Q in d.SMOKE,"Unsupported question")
 ROOT=d.BASE/"private"
 HOST=os.environ["CME_GATEWAY"]
@@ -39,6 +40,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_error(404)
     def do_POST(self):
+        with self.server.serial:
+            if self.server.block:
+                self.send_error(403)
+                return
+            self.exchange()
+    def exchange(self):
         active=self.server.active
         if active is None or self.server.observer.stop.is_set() or self.path!="/v1/responses" or not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+os.environ[p.KEY]):
             self.send_error(403)
@@ -46,12 +53,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         start=time.monotonic()
         call={"started_s":self.server.observer.delta()}
         active["calls"].append(call)
+        self.server.block=True
         sent=False
         try:
             raw=self.rfile.read(int(self.headers["Content-Length"]))
             obj=json.loads(raw)
             p.require(obj["model"]==p.MODEL and obj.get("stream") is True,"Model or transport mismatch")
+            events.request(call,obj)
             if len(active["calls"])==1:
+                p.require(call["effort"]=="high" and ("custom","exec") in call["tool_names"],"Expected Flash Code Mode")
+                p.require(not any(t[0]=="web_search" for t in call["tool_names"]), "Unexpected search")
                 entries=[x for x in obj["input"] if isinstance(x,dict)]
                 user=[t.get("text","") for x in entries if x.get("role")=="user" for t in x.get("content",[]) if isinstance(t,dict)]
                 p.require(any(t.strip()==d.prompt(Q,"original").strip() for t in user),"Prompt not found")
@@ -68,7 +79,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for line in chunks:
                     if line.startswith(b"data:"):
                         try: event=json.loads(line[5:])
-                        except ValueError: event={}
+                        except ValueError:
+                            call["unparsed_data"]=call.get("unparsed_data",0)+1
+                            event={}
+                        try:
+                            events.observe(call,event)
+                        except Exception:
+                            call["observer_error"]=True
                         if event.get("type")=="response.completed":
                             r=event["response"]
                             call.update(model=r.get("model"), status=r.get("status"),usage=r.get("usage"))
@@ -77,14 +94,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(line)
                     self.wfile.flush()
             if LIVE:
-                call["attempted"]=True
+                p.require(call["started_s"] < p.TIMEOUT, "Trial ended")
+                raw,cap,reserved=events.reserve(raw,obj,self.server.spent)
+                call.update(attempted=True,max_output=cap,reserved_input=reserved)
                 with httpx.Client(timeout=900,follow_redirects=False,trust_env=False) as client:
-                    with client.stream("POST",URL,content=raw,headers={"Authorization":"Bearer "+self.server.secret,"Content-Type":"application/json","Accept":"text/event-stream"}) as resp:
+                    headers={"Authorization":"Bearer "+self.server.secret, "Content-Type":"application/json", "Accept":"text/event-stream"}
+                    if self.headers.get("User-Agent"):
+                        headers["User-Agent"]=self.headers["User-Agent"]
+                    with client.stream("POST",URL,content=raw,headers=headers) as resp:
                         call["http"]=resp.status_code
                         if resp.status_code != 200 or "text/event-stream" not in resp.headers.get("content-type",""):
                             call["response_error"]=resp.read()[:1024].decode(errors="replace")
                             raise ValueError("Upstream HTTP or content type")
                         stream((s+"\n").encode() for s in resp.iter_lines())
+                if call.get("status")=="completed" and not call.get("api_error"):
+                    charge=events.bill(call["usage"])
+                    self.server.spent+=charge
+                    call["peak_cny_total"]=self.server.spent/1e8
+                    p.require(call["usage"]["input_tokens"]<=reserved and call["usage"]["output_tokens"]<=cap,"Unexpected accounting")
+                    self.server.block=self.server.spent>=events.LIMIT
             else:
                 stream(line for frame in fake() for line in frame.splitlines(keepends=True))
         except Exception:
@@ -120,8 +148,12 @@ async def run(record,secret):
     info=d.read(d.WORK/"manifest.json")[Q]
     p.verify(Q,info)
     record.update(inputs=info,model=p.MODEL,codex=p.PIN,runtime=p.HARBOR,timeout_sec=p.TIMEOUT)
+    record["catalog_sha"]=d.hashed(d.BASE/"flash.json")
     await p.inspect_pair(Q,EP)
     with http.server.ThreadingHTTPServer((HOST,8765),Handler) as srv:
+        srv.serial=threading.Lock()
+        srv.block=False
+        srv.spent=0
         srv.active=None
         srv.secret=secret
         worker=threading.Thread(target=srv.serve_forever,daemon=True)
@@ -165,6 +197,8 @@ async def run(record,secret):
     p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete diagnostic")
     if not LIVE:
         p.require(all(len(x["calls"])==1 and not x["exists"] and x["reward"]==0 for x in record["rows"]),"Unexpected fixture result")
+        fixture=record["rows"][0]["calls"][0]["events"]
+        p.require(fixture["done"]==fixture["output"] and fixture["output"][0]["text"], "Fixture shape mismatch")
         (ROOT/"fixture-ok").write_text(json.dumps(info,sort_keys=True))
 
 def main():
@@ -175,6 +209,7 @@ def main():
             p.require(os.environ["GITHUB_REPOSITORY"]=="Godel-Infinity-Machine/adapters" and os.environ["GITHUB_REF"]=="refs/heads/"+BRANCH
                       and os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["GITHUB_EVENT_NAME"]=="push","Unexpected invocation")
             p.require(json.loads((ROOT/"fixture-ok").read_text())==d.read(d.WORK/"manifest.json")[Q],"No matching fixture")
+            (ROOT/"single-attempt").touch(exist_ok=False)
             secret=os.environ.pop("DIAGNOSTIC_KEY").strip()
             p.require(secret and len(secret)>12,"Missing credential")
         asyncio.run(run(record,secret))
