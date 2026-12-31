@@ -1,24 +1,25 @@
-name: CME five paired diagnostics
+name: CME timing observations
 on:
   push:
-    branches: [cme-spectrumbench-codex-five-dec31]
+    branches: [cme-spectrumbench-time-six]
 permissions:
   contents: read
 concurrency:
-  group: cme-five-codex-dec31-v3
+  group: cme-six-timing-v1
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check the native Codex version and record local SSE frames line by line'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Time the six previously interrupted Codex trials once each'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 73
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 6
       matrix:
-        task: [q001, q012, q037, q126, q190]
+        slot: [q012-harbor, q037-original, q126-original, q126-harbor, q190-original, q190-harbor]
     env:
-      CME_TASK: ${{ matrix.task }}
+      CME_LIMIT: '2700'
+      CME_SLOT: ${{ matrix.slot }}
       HARBOR_TELEMETRY: '0'
       LITELLM_LOCAL_MODEL_COST_MAP: 'True'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -61,12 +62,12 @@ jobs:
           echo 'c2f0d2dbf5263e9b3334156a402353f33426a52f1cf0d5701aa0ca1d7f51a712  sources.json' | sha256sum -c -
           mkdir -p source/adapter
           cp -R ../../src/cme-spectrumbench/src/cme_spectrumbench source/adapter/
-          "$py" prepare.py "$CME_TASK"
+          "$py" prepare.py "${CME_SLOT%%-*}"
       - name: Exercise stock CLI and scoring with a local fixture and no credentials
         run: |
           umask 077
           "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/local-fixture" 2>&1
-      - name: One live trial per side with a 900 second agent timeout
+      - name: One live timing trial with a 2700 second agent timeout
         env:
           DIAGNOSTIC_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
         run: |
@@ -75,7 +76,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && hashFiles('ci/cme-five/diagnostics.cms') != ''
         with:
-          name: encrypted-${{ matrix.task }}
+          name: encrypted-${{ matrix.slot }}
           path: ci/cme-five/diagnostics.cms
           if-no-files-found: error
           retention-days: 2

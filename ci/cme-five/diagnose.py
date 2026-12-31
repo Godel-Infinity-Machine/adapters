@@ -1,13 +1,16 @@
-"""Two slots per job. No provider traffic in the Docker preflight."""
+"""One timing measurement per job. No provider traffic in the Docker preflight."""
 import asyncio, gzip, hmac, http.server, json, os, secrets, subprocess, sys, threading, time, traceback
 from pathlib import Path
 import httpx
 import data as d
 import pairs as p
+from observe import Observer
 
 URL="https://api.chatanywhere.tech/v1/responses"
-Q=os.environ["CME_TASK"]
-BRANCH="cme-spectrumbench-codex-five-dec31"
+SLOT=os.environ["CME_SLOT"]
+p.require(SLOT in ("q012-harbor","q037-original","q126-original","q126-harbor","q190-original","q190-harbor"), "Unsupported slot")
+Q,SIDE=SLOT.split("-")
+BRANCH="cme-spectrumbench-time-six"
 p.require(Q in d.SMOKE,"Unsupported question")
 ROOT=d.BASE/"private"
 HOST=os.environ["CME_GATEWAY"]
@@ -37,11 +40,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_error(404)
     def do_POST(self):
         active=self.server.active
-        if active is None or self.path!="/v1/responses" or not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+os.environ[p.KEY]):
+        if active is None or self.server.observer.stop.is_set() or self.path!="/v1/responses" or not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+os.environ[p.KEY]):
             self.send_error(403)
             return
         start=time.monotonic()
-        call={}
+        call={"started_s":self.server.observer.delta()}
         active["calls"].append(call)
         sent=False
         try:
@@ -105,7 +108,7 @@ def seal(record,secret):
 
 def files(path):
     result={}
-    for pat in ["agent/codex.txt","trial.log","exception.txt","artifacts/workspace/answer.json","**/exception.txt","verifier/test-*.txt"]:
+    for pat in ["agent/codex.txt","interrupted/codex.txt","interrupted/answer.json","trial.log","exception.txt","artifacts/workspace/answer.json","**/exception.txt","verifier/test-*.txt"]:
         for f in path.glob(pat):
             if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(path.resolve()): continue
             result[f.relative_to(path).as_posix()]=f.read_text(errors="replace")
@@ -124,16 +127,18 @@ async def run(record,secret):
         worker=threading.Thread(target=srv.serve_forever,daemon=True)
         worker.start()
         try:
-            for side in (p.SIDES if d.SMOKE.index(Q)%2==0 else p.SIDES[::-1]):
+            for side in (SIDE,):
                 name=f"{MODE}-{Q}-{side}"
                 path=OUT/name
                 (OUT/(name+".started")).touch(exist_ok=False)
                 row=dict(side=side,calls=[],state="unscored",reward=None)
                 record["rows"].append(row)
+                obs=srv.observer=Observer(Q,p.TIMEOUT,row)
+                obs.install(p.Codex.run)
                 srv.active=row
                 start=time.monotonic()
                 try:
-                    exists,value=await getattr(p,side)(Q,OUT,name,EP)
+                    exists,value=await getattr(p,side)(Q,OUT,name,EP,obs)
                     row["exists"]=exists
                     row["verifier"]=value
                     row["cli_usage"]=p.completed(path/"agent/codex.txt")
@@ -146,20 +151,24 @@ async def run(record,secret):
                     row["error"]=traceback.format_exc()
                 finally:
                     srv.active=None
+                    obs.release()
                     row["elapsed"]=round(time.monotonic()-start,3)
                     row["log"]=files(path)
                     seal(record,secret)
         finally:
             srv.shutdown()
             worker.join()
-    record["wire_match"]=bool(record["rows"][0].get("wire")) and record["rows"][0].get("wire")==record["rows"][1].get("wire")
+    p.require(len(record["rows"])==1,"One live slot only")
+    if not LIVE:
+        p.require(obs.clock.get("elapsed_s",0)>0 and obs.clock.get("returned") and
+            any(x["status"]=="missing" for x in obs.clock["samples"]), "Timing or artifact probe failed")
     p.require(all(x["state"]=="finished" for x in record["rows"]),"Incomplete diagnostic")
     if not LIVE:
         p.require(all(len(x["calls"])==1 and not x["exists"] and x["reward"]==0 for x in record["rows"]),"Unexpected fixture result")
         (ROOT/"fixture-ok").write_text(json.dumps(info,sort_keys=True))
 
 def main():
-    record=dict(mode=MODE,question=Q,rows=[])
+    record=dict(mode=MODE,question=Q,slot=SLOT,rows=[])
     secret=None
     try:
         if LIVE:

@@ -43,7 +43,9 @@ MODEL = "deepseek-v4.1-flash-1214"
 PIN = "0.177.4"
 HARBOR = "974b8743b00bfc78c0d733748bd516eb9d56d9de"
 OUTPUT = "/workspace/answer.json"
-TIMEOUT = 900
+TIMEOUT = int(os.environ["CME_LIMIT"])
+require_limit = {1800,2700,3600}
+if TIMEOUT not in require_limit: raise ValueError("Invalid timing window")
 SIDES = ("original", "harbor")
 KEY = "CME_PROXY_TOKEN"
 require = d.require
@@ -60,6 +62,7 @@ def model_config(endpoint):
         model_name="openai/" + MODEL,
         base_url=endpoint,
         model_api_key_name=KEY,
+        override_timeout_sec=TIMEOUT,
         kwargs={"version": PIN, "skip_install": True, "web_search": "disabled",
                 "config":{"model_provider":"cme","model_providers":{"cme":{
                     "name":"CME", "base_url":endpoint, "env_key":"OPENAI_API_KEY",
@@ -188,7 +191,7 @@ async def file_present(env):
     return res.stdout.strip() == "present"
 
 
-async def original(q, root, name, endpoint):
+async def original(q, root, name, endpoint, observer):
     paths, agent, env, policy = original_setup(q, root, name, endpoint)
     settings(agent, endpoint)
     try:
@@ -199,14 +202,28 @@ async def original(q, root, name, endpoint):
             await verify_install(env)
             await env.set_network_policy(policy)
             await agent.set_web_tools_disabled(True, env)
-            await asyncio.wait_for(
-                agent.run(
-                    instruction=d.prompt(q, "original"),
-                    environment=env,
-                    context=AgentContext(),
-                ),
-                timeout=TIMEOUT,
-            )
+            try:
+                await asyncio.wait_for(
+                    agent.run(
+                        instruction=d.prompt(q, "original"),
+                        environment=env,
+                        context=AgentContext(),
+                    ),
+                    timeout=TIMEOUT,
+                )
+            except Exception:
+                observer.at_exit()
+                interrupted = paths.trial_dir / "interrupted"
+                interrupted.mkdir(exist_ok=True)
+                for src,dest in [("/logs/agent/codex.txt", "codex.txt"), (OUTPUT,"answer.json")]:
+                    try:
+                        if src == OUTPUT and observer.clock["samples"][-1].get("status") not in {"valid","invalid"}:
+                            continue
+                        await asyncio.wait_for(env.download_file(source_path=src, target_path=interrupted/dest), timeout=12)
+                    except Exception as exc:
+                        observer.clock[dest+"_recovery_error"]=type(exc).__name__
+                raise
+        observer.at_exit()
         exists = await file_present(env)
         handler = ArtifactHandler(artifacts=[OUTPUT], logger=logging.getLogger("cme"))
         await handler.download_artifacts(
@@ -221,12 +238,13 @@ async def original(q, root, name, endpoint):
         await env.stop(delete=True)
 
 
-async def harbor(q, root, name, endpoint):
+async def harbor(q, root, name, endpoint, observer):
     trial = await harbor_setup(q, root, name, endpoint)
     settings(trial.agent, endpoint)
     seen = []
 
     async def post_run(event):
+        observer.at_exit()
         await verify_install(trial.agent_environment)
         seen.append(await file_present(trial.agent_environment))
 
