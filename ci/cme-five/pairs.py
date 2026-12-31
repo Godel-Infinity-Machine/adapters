@@ -170,6 +170,11 @@ async def inspect_pair(q, endpoint):
             trial._close_logger_handler()
 
 
+async def verify_install(env):
+    res=await env.exec(command="codex --version 2>/dev/null")
+    require(res.return_code==0 and res.stdout.strip()=="codex-cli "+PIN,"Wrong CLI binary")
+
+
 async def file_present(env):
     # Post-run observation only. No stdout or file-state feedback reaches the agent.
     res = await env.exec(
@@ -191,7 +196,7 @@ async def original(q, root, name, endpoint):
         await env.run_healthcheck()
         with env.scoped_exec_env(agent.extra_env):
             await asyncio.wait_for(agent.setup(environment=env), timeout=600)
-            require(agent.version() == PIN, "Installed agent mismatch")
+            await verify_install(env)
             await env.set_network_policy(policy)
             await agent.set_web_tools_disabled(True, env)
             await asyncio.wait_for(
@@ -222,6 +227,7 @@ async def harbor(q, root, name, endpoint):
     seen = []
 
     async def post_run(event):
+        await verify_install(trial.agent_environment)
         seen.append(await file_present(trial.agent_environment))
 
     trial.add_hook(TrialEvent.AGENT_END, post_run)
@@ -232,7 +238,7 @@ async def harbor(q, root, name, endpoint):
             "Harbor error: " + ", ".join(e.exception_type for e in errors)
         )
     require(
-        result.reward_valid and len(seen) == 1 and result.agent_info.version == PIN,
+        result.reward_valid and len(seen) == 1,
         "Failed or mismatched Harbor run",
     )
     require(

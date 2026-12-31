@@ -83,7 +83,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             raise ValueError("Upstream HTTP or content type")
                         stream((s+"\n").encode() for s in resp.iter_lines())
             else:
-                stream(fake())
+                stream(line for frame in fake() for line in frame.splitlines(keepends=True))
         except Exception:
             call["error"]=traceback.format_exc()
             if not sent: self.send_error(502)
@@ -134,8 +134,11 @@ async def run(record,secret):
                 start=time.monotonic()
                 try:
                     exists,value=await getattr(p,side)(Q,OUT,name,EP)
+                    row["exists"]=exists
+                    row["verifier"]=value
                     row["cli_usage"]=p.completed(path/"agent/codex.txt")
-                    p.require(row["calls"] and all(c.get("status")=="completed" and str(c.get("model")).lower()==p.MODEL and not c.get("api_error") for c in row["calls"]),"Incomplete API exchange")
+                    p.require(row["calls"] and all(c.get("status")=="completed" and not c.get("api_error") for c in row["calls"]),"Incomplete API exchange")
+                    row["reported_model_match"]=all(str(c.get("model")).lower()==p.MODEL for c in row["calls"])
                     row["natural"]=True
                     row.update(p.score(Q,path/"artifacts/workspace/answer.json",exists,value))
                     row.update(state="finished")

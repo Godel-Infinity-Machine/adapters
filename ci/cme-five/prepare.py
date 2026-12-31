@@ -100,7 +100,7 @@ def prepare(q):
             old=docker.read_text()
             install=("RUN apt-get update && apt-get install -y --no-install-recommends "
                      "nodejs npm ca-certificates git ripgrep bash && rm -rf /var/lib/apt/lists/*\n"
-                     "RUN npm install -g @openai/codex@0.177.4 && codex --version | grep -Fx 'codex-cli 0.177.4'\n")
+                     "RUN npm install -g @openai/codex@0.177.4 && mkdir /tmp/cme-version && CODEX_HOME=/tmp/cme-version codex --version | grep -Fx 'codex-cli 0.177.4' && rm -rf /tmp/cme-version\n")
             d.require(old.count("COPY data/")==1, "Unknown Docker instructions")
             docker.write_text(old.replace("COPY data/",install+"COPY data/"))
         file=task/"solution"/"answer.json"
