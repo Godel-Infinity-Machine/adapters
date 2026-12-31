@@ -9,9 +9,9 @@ import events
 
 URL="https://api.deepseek.com/responses"
 SLOT=os.environ["CME_SLOT"]
-p.require(SLOT in {q+"-"+side for q in d.SMOKE for side in p.SIDES}, "Unsupported slot")
+p.require(SLOT in ('q126-original', 'q130-harbor', 'q135-harbor'), "Unsupported slot")
 Q,SIDE=SLOT.split("-")
-BRANCH="cme-deepseek-official-five-dec31"
+BRANCH="cme-flash-1800-three-dec31"
 p.require(Q in d.SMOKE,"Unsupported question")
 ROOT=d.BASE/"private"
 HOST=os.environ["CME_GATEWAY"]

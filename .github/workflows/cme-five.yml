@@ -1,24 +1,24 @@
-name: CME official Flash five paired diagnostics
+name: CME official Flash three timing checks
 on:
   push:
-    branches: [cme-deepseek-official-five-dec31]
+    branches: [cme-flash-1800-three-dec31]
 permissions:
   contents: read
 concurrency:
-  group: cme-official-five-dec31-2026
+  group: cme-three-1800-dec31-2026
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Check the five CME pairs with official Flash and the 900 second limit'
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.head_commit.message == 'Measure three CME Flash slots once with the 1800 second limit'
     runs-on: ubuntu-24.04
-    timeout-minutes: 34
+    timeout-minutes: 48
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 3
       matrix:
-        slot: [q001-original, q001-harbor, q012-original, q012-harbor, q037-original, q037-harbor, q126-original, q126-harbor, q190-original, q190-harbor]
+        slot: [q126-original, q130-harbor, q135-harbor]
     env:
-      CME_LIMIT: '900'
+      CME_LIMIT: '1800'
       CME_SLOT: ${{ matrix.slot }}
       HARBOR_TELEMETRY: '0'
       LITELLM_LOCAL_MODEL_COST_MAP: 'True'
@@ -69,7 +69,7 @@ jobs:
         run: |
           umask 077
           "$PAIRED_PYTHON" diagnose.py fixture > "$RUNNER_TEMP/local-fixture" 2>&1
-      - name: One official Flash trial (900s, no local output cap)
+      - name: One official Flash trial (1800s, no local output cap)
         env:
           DIAGNOSTIC_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |

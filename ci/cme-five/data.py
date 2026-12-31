@@ -29,7 +29,7 @@ if SCOPE not in ("19", "190"):
 WORK = BASE / "prepared"
 M = json.loads((BASE / "sources.json").read_text())
 SUBSET = sorted(M["questions"])
-SMOKE = ["q001", "q012", "q037", "q126", "q190"]
+SMOKE = ["q126", "q130", "q135"]
 REV = "93bfc26f6e84f16869fbab9a85aa8a75604cf994"
 PR = "1244f5d8665805c826028721a46f77839e38a452"
 

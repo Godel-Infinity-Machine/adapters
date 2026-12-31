@@ -44,7 +44,7 @@ PIN = "0.177.4"
 HARBOR = "974b8743b00bfc78c0d733748bd516eb9d56d9de"
 OUTPUT = "/workspace/answer.json"
 TIMEOUT = int(os.environ["CME_LIMIT"])
-require_limit = {900}
+require_limit = {1800}
 if TIMEOUT not in require_limit: raise ValueError("Invalid timing window")
 SIDES = ("original", "harbor")
 KEY = "CME_PROXY_TOKEN"

@@ -73,7 +73,7 @@ class Observer:
                 self.add_sample(value,"poll")
             except Exception as exc:
                 self.add_sample({"status":"unavailable","error":type(exc).__name__},"poll")
-            if due in (900,1800):
+            if due in (900,1200,1500):
                 self.clock.setdefault("markers",{})[str(due)]=dict(self.clock["samples"][-1])
             due+=3
             while due<self.delta(): due+=3
