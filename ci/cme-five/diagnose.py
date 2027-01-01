@@ -213,7 +213,8 @@ def main():
     secret=None
     try:
         if LIVE:
-            plan.invocation(Q,SIDE)
+            from last_slot import invocation
+            invocation(Q, SIDE)
             p.require(json.loads((ROOT/"fixture-ok").read_text())==d.read(d.WORK/"manifest.json")[Q],"No matching fixture")
             (ROOT/"single-attempt").touch(exist_ok=False)
             secret=os.environ.pop("DIAGNOSTIC_KEY").strip()
