@@ -1,0 +1,55 @@
+{
+  "inputs": {
+    "base": "77fca6bea4622b2979b9ab5bdf5847aaa31fa4e5b051e190ddc47d2d919ea3bd",
+    "task": "ec6fda20bc7167dd48c0d5232771e69ee53d520b1c9382bf8c641274317f2368",
+    "environment": "ca9fd506f0da26e1b3723df49a755952eea88787b00bc302b4c511fdd82561ae",
+    "prompt": "e49e1f1576a1393f40b4b49f0b3a7249da5f5553116e99d5be5c2f3bd017263b",
+    "csv": 4
+  },
+  "records": [
+    {
+      "run": "53038708047",
+      "commit": "6aff82d53172d5bc594ba26f6f54470e8f81aab6",
+      "archive": "sha256:d98428d14916d242486693cbe38fae020f85405f4f96a842ba335e9fb5b76f2a",
+      "date_utc": "2026-12-31",
+      "wire": {
+        "model": "13d746500cee1683d3f9b4253e491616f4e40f6f12c333073df83af80c0fd0eb",
+        "instructions": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "tools": "d3c68dd99bbe8a2b2c1dfa666bd27e1f8c8b68cc46f54e25ee57d15aa0d22fc8",
+        "reasoning": "08f6d6089b0f3bb6aa8c50ccb1c5a9ad2578051c10b53db5e6874068d17c72ad",
+        "user": "15adce2e2886e7b0a38c9331e42fc6ef33610e41b3317f7fa45834a44c40a5b5",
+        "developer": "560fdb9ee37d36d640cd2bb4a524676cb2b629714a1cc02ae53f462316692ea1"
+      },
+      "receipt": {
+        "slot": "q091-harbor",
+        "match": "d018c2e4be81cad7cb74d18d85724508fe089eb302949d9cd0c913a1ed4357b8",
+        "ok": true,
+        "submitted": true,
+        "timed_out": false,
+        "checkpoints": 4
+      }
+    },
+    {
+      "run": "53083197606",
+      "commit": "73f1c1c8c695b68fe331783006200154a1b73031",
+      "archive": "sha256:59163e2c837c6c935039edc66b56d0de47b7512b19d215507ab2277aafa969a4",
+      "date_utc": "2027-01-01",
+      "wire": {
+        "model": "13d746500cee1683d3f9b4253e491616f4e40f6f12c333073df83af80c0fd0eb",
+        "instructions": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "tools": "d3c68dd99bbe8a2b2c1dfa666bd27e1f8c8b68cc46f54e25ee57d15aa0d22fc8",
+        "reasoning": "08f6d6089b0f3bb6aa8c50ccb1c5a9ad2578051c10b53db5e6874068d17c72ad",
+        "user": "add4736e6b8d1bb3409cd4064ea5a8e54a7e2ce0d06e7837942c798a9463808f",
+        "developer": "560fdb9ee37d36d640cd2bb4a524676cb2b629714a1cc02ae53f462316692ea1"
+      },
+      "receipt": {
+        "slot": "q091-original",
+        "match": "2c1d2c17f94cbf8d8db8a6caba5bb04c57641dfcf74a375c1fcc5c130c2c6015",
+        "ok": true,
+        "submitted": true,
+        "timed_out": false,
+        "checkpoints": 4
+      }
+    }
+  ]
+}

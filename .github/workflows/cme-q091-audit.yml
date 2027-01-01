@@ -1,0 +1,39 @@
+name: CME round one - offline receipt reconciliation
+on:
+  push:
+    branches: [cme-round1-q091-audit-53083197606]
+    paths: ['.github/workflows/cme-q091-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  finish:
+    if: github.repository == 'Godel-Infinity-Machine/adapters' && github.run_attempt == 1 && github.event.before == '73f1c1c8c695b68fe331783006200154a1b73031'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: ci/cme-five
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: '53083197606'
+          name: check-history
+          path: previous
+      - name: Read the two encrypted archive digests from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18360811996" > 53038708047.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18380210147" > 53083197606.json
+      - name: Validate preserved receipts and the locally verified cross-date Q91 pair
+        run: python3 ci/cme-five/reconcile_q091.py previous/history.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-round-one
+          path: round-one.json
+          if-no-files-found: error
+          retention-days: 14
